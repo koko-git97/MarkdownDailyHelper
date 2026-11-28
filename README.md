@@ -4,6 +4,13 @@
 MDHは、Windows向けのMarkdownベースの日報・TODO・知識管理ツールです。
 日々の記録を残すだけでなく、蓄積した情報を検索し、必要な形に再構成して活用することを目指しています。
 
+## v2.3.0の主な変更
+
+- 親と子孫がすべて完了した階層TODOを、補足ごと日報に記録できます。
+- Classic Outlookの予定を、設定で有効にすると日報へ反映できます。
+- `mdopen` で手入力のQuickLinksを確認・起動できます。
+- `mdstart -Profile` で起動処理の時間を確認できます。
+
 ## なぜMDHを作ったのか
 学生時代、私はUbuntu × tmux × Emacsという環境で、ExcelやWordに極力頼らず研究活動を行っていました。いわゆるEmacs信者です、、、
 尊敬する師匠がOrg modeを駆使して大規模な個人開発や研究進捗の管理を行う姿に憧れ、私も真似しようとしましたが、文法やEmacs Lispの難しさから、使いこなすには至りませんでした。
@@ -49,6 +56,7 @@ OneNoteと同じものを作るのではなく、OneNoteとは異なる魅力を
 | `daily`      | 日報の作成・更新・表示             |
 | `todo`       | TODO管理と完了タスクの日報への記録 |
 | `quicklinks` | Quick Linksの更新                  |
+| `mdopen` | 手入力のQuickLinksの一覧・起動 |
 | `mdstart`    | 日報・TODO・DB処理の一括実行       |
 | `md-db`      | SQLite索引の状態確認・同期・再構築 |
 | `mdsearch`   | 日報・QuickNotesの検索             |

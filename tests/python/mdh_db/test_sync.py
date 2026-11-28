@@ -77,6 +77,47 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([row[4] for row in data["section"]], [3, 4, 3])
         self.assertEqual(data["completion"][0][-2:], ("図書", "整理📚"))
 
+    def test_retry_old_invalid_hierarchy_without_edit_and_search_whole_completion(self):
+        markdown = (
+            "# ✅ やったこと\r\n\r\n# 🤖 自動入力\r\n## done\r\n"
+            "- [TODO 2026-11-22] ルーティン: 単独\r\n"
+            "- [TODO 2026-11-22] 旅行: 親項目\r\n"
+            "  - [x] 子孫項目\r\n"
+            "    - [x] 孫項目\r\n"
+            "\r\n  [補足情報](./details.md)\r\n\r\n"
+        )
+        raw = markdown.encode()
+        path = self.write(22, raw)
+        with patch.object(sync, "parse_daily", side_effect=ParseError("INVALID_MANAGED_DONE")):
+            self.assertEqual(self.run_sync().failed, 1)
+        self.assertEqual(self.state(path)[0], "INVALID")
+        self.assertEqual(self.run_sync().indexed, 1)
+        self.assertEqual(self.run_sync().unchanged, 1)
+
+        standalone, parent = self.snapshots()["completion"]
+        self.assertEqual(standalone[-1], "単独")
+        _, start, end, _, payload, category, task = parent
+        self.assertEqual((category, task), ("旅行", "親項目"))
+        self.assertIn("孫項目", payload)
+        self.assertIn("補足情報", payload)
+        self.assertEqual(markdown[start:end], markdown[markdown.index("- [TODO", markdown.index("単独")):-2])
+        for term in ("親項目", "子孫項目", "補足情報", "子孫項目 補足情報"):
+            hit, = search(self.db, term).hits
+            self.assertEqual((hit.kind, hit.group_start), ("completion", start))
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_malformed_hierarchy_keeps_last_good_snapshot(self):
+        head = "# ✅ やったこと\n\n# 🤖 自動入力\n## done\n- [TODO 2026-11-22] 旅行: 親項目\n"
+        path = self.write(22, head.encode())
+        self.assertEqual(self.run_sync().indexed, 1)
+        snapshots = self.snapshots()
+        for invalid in ("  - [ ] unfinished\n", "  ~~~\n  unclosed\n", "  <!-- unclosed\n", "lazy text\n"):
+            with self.subTest(invalid=invalid):
+                path.write_bytes((head + invalid).encode())
+                self.assertEqual(self.run_sync().failed, 1)
+                self.assertEqual(self.state(path)[0], "STALE")
+                self.assertEqual(self.snapshots(), snapshots)
+
     def test_partial_success_and_stale_retains_normal_snapshot(self):
         path = self.write(21)
         good_run = self.run_sync()

@@ -59,7 +59,9 @@ Describe 'MDH management commands' {
         $answer[0].result.config_path | Should Be $configPath
         $answer[0].result.daily | Should Be (Join-Path $root '日報')
         $answer[0].result.todo_file | Should Be (Join-Path $root 'メモ/tasks.md')
+        $answer[0].result.quicklinks_file | Should Be (Join-Path $root 'メモ/quicklinks.md')
         $answer[0].result.update_schedule | Should Be $false
+        $answer[0].result.outlook_enabled | Should Be $false
         $answer[0].result.startup_open_files[1] | Should Be '{previous_daily}'
         $json = $answer[0] | ConvertTo-Json -Depth 10 -Compress
         $json | Should Not Match 'UNLISTED_FIXTURE'
@@ -74,6 +76,10 @@ Describe 'MDH management commands' {
         (mdlist -Raw).status | Should Be 'success'
         (mdlist -Raw).result.db_store | Should Be (Join-Path $root 'store')
         Test-Path -LiteralPath (Join-Path $root 'store') | Should Be $false
+        $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
+        (mdlist config -Raw).result.outlook_enabled | Should Be $true
+        $script:MDH_CONFIG.daily.outlook_enabled = 'true'
+        (mdlist config -Raw).result.outlook_enabled | Should Be $false
         $script:MDH_CONFIG.startup.open_files = @()
         $result = (mdlist -Raw).result
         ($result.startup_open_files -is [array]) | Should Be $true
@@ -151,7 +157,7 @@ Describe 'MDH management commands' {
     }
 
     It 'lists only the documented public commands and delegates help and completion' {
-        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'md-db', 'mdsearch', 'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp'
+        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch', 'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp'
         $list = mdhelp 6>&1 | Out-String
         foreach ($name in $names) {
             $list | Should Match ([regex]::Escape($name))

@@ -1,5 +1,43 @@
+# 計測を開始した工程だけを記録する。終了状態を記録できなかった工程は失敗として表示する。
+function Start-MdhProfileStage {
+    param([System.Collections.IDictionary]$Stages, [string]$Name)
+
+    $stage = [pscustomobject]@{
+        Timer = [System.Diagnostics.Stopwatch]::StartNew()
+        State = 'Failed'
+    }
+    $Stages[$Name] = $stage
+    return $stage
+}
+
+function Write-MdhPerformanceProfile {
+    param(
+        [System.Diagnostics.Stopwatch]$Total,
+        [System.Collections.IDictionary]$Stages,
+        [string[]]$Names
+    )
+
+    $other = $Total.Elapsed.TotalMilliseconds
+    Write-Host ''
+    Write-Host '[Performance Profile]'
+    foreach ($name in $Names) {
+        $stage = $Stages[$name]
+        if ($null -eq $stage) {
+            Write-Host ('{0,-12} {1,10}  Skipped' -f $name, '-')
+            continue
+        }
+        $milliseconds = $stage.Timer.Elapsed.TotalMilliseconds
+        $other -= $milliseconds
+        $state = if ($stage.State -ne 'OK') { '  ' + $stage.State } else { '' }
+        Write-Host ('{0,-12} {1,7:0} ms{2}' -f $name, $milliseconds, $state)
+    }
+    Write-Host ('{0,-12} {1,7:0} ms' -f 'Other', [Math]::Max(0, $other))
+    Write-Host '-----------------------'
+    Write-Host ('{0,-12} {1,7:0} ms' -f 'Total', $Total.Elapsed.TotalMilliseconds)
+}
+
 function Get-MdhPublicCommandNames {
-    'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'md-db', 'mdsearch',
+    'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch',
     'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp'
 }
 
@@ -113,11 +151,18 @@ function Write-MdhTextFile {
 
         [string]$ExpectedHash,
 
-        [string]$Label = 'Markdownファイル'
+        [string]$Label = 'Markdownファイル',
+
+        [switch]$RequireExistingDirectory
     )
 
     $directory = Split-Path -Parent $Path
-    Ensure-Directory -Path $directory
+    if ($RequireExistingDirectory) {
+        if (-not ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::Directory)) {
+            throw "保存先はディレクトリではありません: $directory"
+        }
+    }
+    else { Ensure-Directory -Path $directory }
 
     if (-not $CreateNew -and [string]::IsNullOrWhiteSpace($ExpectedHash)) {
         throw "既存${Label}の安全な更新に必要な ExpectedHash が指定されていません。"
@@ -337,4 +382,10 @@ function Get-MdhMarkdownSyntax {
         $HasOpenBlock.Value = $state.Inside -or $state.Comment -or $state.FrontMatter -or [bool]$state.HtmlEnd
     }
     return $syntax
+}
+
+# JSON の true だけを Outlook 連携の有効値とする。
+function Test-MdhOutlookEnabled {
+    param($Value)
+    return $Value -is [bool] -and $Value
 }

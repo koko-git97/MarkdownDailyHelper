@@ -147,17 +147,9 @@ function Get-MdhTodoRoutineTasks {
     }
 
     $routineContent = (Read-MdhTextFile -Path $routinePath).Content
-    $routineLines = ConvertTo-MdhTodoLines -Content $routineContent
-    $tasks = [System.Collections.Generic.List[string]]::new()
-
-    foreach ($line in $routineLines.Lines) {
-        $checkbox = ConvertFrom-MdhTodoCheckbox -Line $line
-        if ($checkbox) {
-            $tasks.Add($checkbox.Text)
-        }
+    foreach ($block in @(Get-MdhTodoBlocks -Content $routineContent)) {
+        if ($block.IsSafe -and -not $block.Suffix) { $block.Text }
     }
-
-    return $tasks.ToArray()
 }
 
 # 指定日以前に存在する最新の日報を取得する。
@@ -182,6 +174,27 @@ function Get-MdhLatestTodoDaily {
         DateText = $dateText
         Path     = Get-MdhDailyPath -DateText $dateText
     }
+}
+
+function Get-MdhDailyTodoSyntax {
+    param([string]$Content)
+
+    $syntax = Get-MdhMarkdownSyntax -Content $Content
+    if ($syntax -notmatch '(?m)^ {2,3}#{1,2}[ \t]+') { return $syntax }
+
+    # List-owned lines can look like section headings in a line-based scan.
+    $document = ConvertTo-MdhTodoLines -Content $Content
+    $masked = [Text.StringBuilder]::new($syntax)
+    foreach ($block in @(Get-MdhTodoBlocks -Content $Content -History)) {
+        for ($index = $block.LineIndex + 1; $index -le $block.Last; $index++) {
+            $line = $document.Lines[$index]
+            if ($line -match '^ {2,3}#{1,2}[ \t]+') {
+                $offset = $document.Offsets[$index]
+                $null = $masked.Remove($offset, $line.Length).Insert($offset, (' ' * $line.Length))
+            }
+        }
+    }
+    return $masked.ToString()
 }
 
 function Get-MdhDailyTodoRegion {
@@ -251,14 +264,14 @@ function Get-MdhRecordedRoutineTasks {
     $recorded = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::OrdinalIgnoreCase
     )
-    $syntax = Get-MdhMarkdownSyntax -Content $DailyContent
+    $syntax = Get-MdhDailyTodoSyntax -Content $DailyContent
     $region = Get-MdhDailyTodoRegion -Syntax $syntax
     $history = @(Get-MdhLegacyTodoHistory -Syntax $syntax -Region $region)
     if ($region) {
         $history += $syntax.Substring($region.Start, $region.End - $region.Start)
     }
     foreach ($line in [regex]::Split(($history -join "`n"), '\r\n|\n|\r')) {
-        if ($line -match '^[ \t]*[-*+][ \t]+\[TODO (?<date>\d{4}-\d{2}-\d{2})\][ \t]+ルーティン:[ \t]*(?<task>.*?)[ \t]*$' -and
+        if ($line -match '^[-*+][ \t]+\[TODO (?<date>\d{4}-\d{2}-\d{2})\][ \t]+ルーティン:[ \t]*(?<task>.*?)[ \t]*$' -and
             $Matches.date -eq $DateText) {
             $recorded.Add(([string]$Matches.task).Trim()) | Out-Null
         }
@@ -306,8 +319,9 @@ function Update-MdhTodoRoutineSection {
         if ($line -match '^##[ \t]+ルーティン(?:[ \t]+#+)?[ \t]*$') {
             $routineHeaders += $index
         }
-        $checkbox = ConvertFrom-MdhTodoCheckbox -Line $line
-        if ($checkbox) { $null = $presentTasks.Add($checkbox.Text) }
+    }
+    foreach ($block in @(Get-MdhTodoBlocks -Content $Content)) {
+        $null = $presentTasks.Add($block.Text)
     }
     if ($routineHeaders.Count -gt 1) {
         Write-Warning 'todo.md のルーティン見出しが複数あるため、ルーティンを追加しません。'
@@ -357,62 +371,155 @@ function Update-MdhTodoRoutineSection {
     return $updated
 }
 
-# todo.mdから完了済みタスクを抽出し、所属セクションと行番号を取得する。
-function Get-MdhTodoCompletedTasks {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [string]$Content
-    )
+# リスト項目の本文開始列を基準に所属を判定し、原文の範囲を返す。
+function Get-MdhTodoBlocks {
+    param([AllowEmptyString()][string]$Content, [switch]$History, [switch]$BodyOnly)
 
     $document = ConvertTo-MdhTodoLines -Content $Content
-    $syntax = [regex]::Split((Get-MdhMarkdownSyntax -Content $Content), '\r\n|\n|\r')
-    $tasks = [System.Collections.Generic.List[object]]::new()
-    $currentSection = 'その他'
-    $protectedUntil = 0
-
-    for ($index = 0; $index -lt $document.Lines.Count; $index++) {
-        $line = $syntax[$index]
-        if ($line -match '^ {0,3}#{1,6}[ \t]+(?<heading>.+?)[ \t]*#*[ \t]*$') {
-            $currentSection = [string]$Matches.heading
+    $open = $false
+    $syntax = [regex]::Split((Get-MdhMarkdownSyntax -Content $Content -BodyOnly:$BodyOnly -HasOpenBlock ([ref]$open)), '\r\n|\n|\r')
+    $section = 'その他'
+    $blocks = [Collections.Generic.List[object]]::new()
+    $columns = [Collections.Generic.List[int]]::new()
+    $block = $null
+    $quickLinks = $false
+    $fence = @{ Inside = $false; Character = ''; Length = 0 }
+    $fenceColumn = 0
+    $comment = $false
+    $blank = $false
+    for ($index = 0; $index -lt $syntax.Count; $index++) {
+        $line = $document.Lines[$index]
+        if ([string]::IsNullOrWhiteSpace($line)) { $blank = $true; continue }
+        $indent = [regex]::Match($line, '^ *').Length
+        $masked = [string]::IsNullOrWhiteSpace($syntax[$index])
+        if ($comment) {
+            if ($indent -lt $block.Column) { $block.IsSafe = $false; break }
+            $comment = -not $line.Contains('-->')
+            $block.Last = $index
+            $blank = $false
+            continue
         }
-        if ($index -lt $protectedUntil) { continue }
-
-        $checkbox = ConvertFrom-MdhTodoCheckbox -Line $line
+        if ($fence.Inside) {
+            if ($indent -lt $fenceColumn) { $block.IsSafe = $false; break }
+            $null = Test-MdhMarkdownFenceLine -Line $line.Substring($fenceColumn) -State $fence
+            $block.Last = $index
+            $blank = $false
+            continue
+        }
+        if (-not $masked -and $line -match '^ {0,3}<!-- MDH:QUICKLINKS:(START|END) -->[ \t]*$') {
+            $quickLinks = $Matches[1] -eq 'START'
+            $block = $null
+            $columns.Clear()
+            continue
+        }
+        if ($quickLinks) { continue }
+        if (-not $masked -and $line -match '^ *(?:[-*+]|[0-9]+[.)])? *\t') {
+            if ($block) { $block.IsSafe = $false }
+            elseif (-not $columns.Count) { $columns.Add($indent + 2) }
+            continue
+        }
+        $item = [regex]::Match($syntax[$index], '^(?<indent> *)(?<marker>[-*+]|[0-9]{1,9}[.)])(?:(?<padding> +)(?<body>\S.*)| *)$')
+        while ($columns.Count -and $indent -lt $columns[$columns.Count - 1] -and ($item.Success -or $block)) {
+            $columns.RemoveAt($columns.Count - 1)
+        }
+        if ($block -and $indent -ge $block.Column) {
+            $column = $block.Column
+            if ($columns.Count) { $column = $columns[$columns.Count - 1] }
+            $relative = $indent - $column
+            if (-not $masked -and $line -match '^[ ]+#{1,6}[ 	]+') { $block.IsSafe = $false }
+            $block.Last = $index
+            if ($relative -ge 0 -and $relative -lt 4) {
+                if (Test-MdhMarkdownFenceLine -Line $line.Substring($column) -State $fence) {
+                    $fenceColumn = $column
+                }
+                elseif (($line -replace '<!--.*?-->', '').Contains('<!--')) {
+                    $comment = $true
+                }
+                elseif ($item.Success) {
+                    $padding = $item.Groups['padding'].Length
+                    if ($padding -le 4) {
+                        $checkbox = ConvertFrom-MdhTodoCheckbox -Line $line
+                        if ($checkbox -and -not $checkbox.IsComplete) { $block.IsComplete = $false }
+                    }
+                    $bodyPadding = if ($padding -ge 1 -and $padding -le 4) { $padding } else { 1 }
+                    $columns.Add($indent + $item.Groups['marker'].Length + $bodyPadding)
+                    if ($item.Groups['body'].Value -match '^(?:`{3,}|~{3,}|<!--|<[A-Za-z])') { $block.IsSafe = $false }
+                }
+                elseif ($line.Substring($indent) -match '^<(?:/?[A-Za-z][A-Za-z0-9-]*(?:[ \t/>]|$)|[!?])' -and $line.Substring($indent) -notmatch '^<!--') {
+                    $block.IsSafe = $false
+                }
+            }
+            $blank = $false
+            continue
+        }
+        if ($block -and -not $item.Success -and -not $blank -and -not $masked -and
+            $line -notmatch '^ {0,3}(?:#{1,6}[ \t]+|>|(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*$)') {
+            $block.IsSafe = $false
+        }
+        $block = $null
+        if ($masked) {
+            if (-not $columns.Count -and $line -match '^ {0,3}(?:[-*+]|[0-9]{1,9}[.)]) +.*<!--') {
+                # A comment may hide the parent line from the syntax mask.
+                # Keep indented items under that parent out of the root scan.
+                $columns.Add($indent + 2)
+            }
+            continue
+        }
+        if ($syntax[$index] -match '^ {0,3}#{1,6}[ \t]+(?<heading>.+?)[ \t]*#*[ \t]*$') {
+            $section = [string]$Matches.heading
+        }
+        if (-not $item.Success) {
+            if ($blank -or $line -match '^ {0,3}#{1,6}[ \t]+') { $columns.Clear() }
+            continue
+        }
+        $blank = $false
+        if ($columns.Count -or $indent -ge 4) { continue }
+        $padding = $item.Groups['padding'].Length
+        $bodyPadding = if ($padding -ge 1 -and $padding -le 4) { $padding } else { 1 }
+        $columns.Add($indent + $item.Groups['marker'].Length + $bodyPadding)
+        if ($padding -gt 4) { continue }
+        $checkbox = if ($History) {
+            if ($line -cmatch '^- \[TODO (?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\] \S.*: .*\S[ \t]*$') {
+                $date = [datetime]::MinValue
+                if ([datetime]::TryParseExact($Matches.date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref]$date)) {
+                    @{ Text = $line.TrimEnd(); IsComplete = $true }
+                }
+            }
+        }
+        else { ConvertFrom-MdhTodoCheckbox -Line $line }
         if ($checkbox) {
-            $indent = [regex]::Match($line, '^[ \t]*').Length
-            $hasContinuation = $false
-            $afterBlank = $false
-            for ($next = $index + 1; $next -lt $syntax.Count; $next++) {
-                $following = $document.Lines[$next]
-                if ([string]::IsNullOrWhiteSpace($following)) {
-                    $afterBlank = $true
-                    continue
-                }
-                $nextIndent = [regex]::Match($following, '^[ \t]*').Length
-                if ($nextIndent -le $indent -and ($afterBlank -or
-                    $following -match '^[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+|`{3,}|~{3,}|<!--|>|(?:-{3,}|\*{3,}|_{3,})[ \t]*$)')) {
-                    break
-                }
-                $hasContinuation = $true
+            # Only move to the canonical Daily marker if the original body
+            # column is compatible with it. Singleton tasks retain legacy syntax.
+            $block = [pscustomobject]@{
+                LineIndex = $index; Last = $index; Column = $columns[0]; Section = $section
+                Text = $checkbox.Text; IsComplete = $checkbox.IsComplete; IsSafe = $true
+                Suffix = ''
             }
-            if ($hasContinuation -or $indent -ge 4 -or $line.StartsWith("`t")) {
-                $protectedUntil = $next
-                if ($checkbox.IsComplete) {
-                    Write-Warning "TODO の $($index + 1) 行目は複数行またはインデント付きのため保持します。"
-                }
-                continue
-            }
-            if (-not $checkbox.IsComplete) { continue }
-            $tasks.Add([pscustomobject]@{
-                    LineIndex = $index
-                    Text      = $checkbox.Text
-                    Section   = $currentSection
-                })
+            $blocks.Add($block)
         }
     }
+    if (($fence.Inside -or $comment) -and $block) { $block.IsSafe = $false }
+    foreach ($itemBlock in $blocks) {
+        if ($itemBlock.Last -gt $itemBlock.LineIndex) {
+            $start = $document.Offsets[$itemBlock.LineIndex + 1]
+            $end = $document.Offsets[$itemBlock.Last] + $document.Lines[$itemBlock.Last].Length
+            $itemBlock.Suffix = $document.Endings[$itemBlock.LineIndex].Value + $Content.Substring($start, $end - $start)
+            if ($itemBlock.Column -ne 2) { $itemBlock.IsSafe = $false }
+        }
+        if ($open -or $quickLinks) { $itemBlock.IsSafe = $false }
+        $itemBlock
+    }
+}
 
-    return $tasks.ToArray()
+function Get-MdhTodoCompletedTasks {
+    param([AllowEmptyString()][string]$Content)
+
+    foreach ($block in @(Get-MdhTodoBlocks -Content $Content)) {
+        if (-not $block.IsComplete) { continue }
+        if ($block.IsSafe) { $block }
+        else { Write-Warning "TODO の $($block.LineIndex + 1) 行目は複数行の所属を安全に判定できないため保持します。" }
+    }
 }
 
 # 完了済みタスクを日報の「やったこと」内の末尾にある「## done」へ記録する。
@@ -432,7 +539,7 @@ function Update-MdhDailyTodoCompletions {
     )
 
     $dailyFile = Read-MdhDailyFile -Path $DailyPath -ErrorAction Stop
-    $syntax = Get-MdhMarkdownSyntax -Content $dailyFile.Content
+    $syntax = Get-MdhDailyTodoSyntax -Content $dailyFile.Content
     $region = Get-MdhDailyTodoRegion -Syntax $syntax
     if (-not $region) {
         Write-Warning '日報の「# 🤖 自動入力」または配下の「## done」が一意に見つからないため、完了チェックを保持します。'
@@ -455,23 +562,28 @@ function Update-MdhDailyTodoCompletions {
         return [pscustomobject]@{ Succeeded = $false }
     }
 
-    $doneRecords = [regex]::Replace($doneContent, '(?m)^ {0,3}<!--(?:(?!-->)[\s\S])*-->[ \t]*(?=\r?$)', '')
-    foreach ($line in [regex]::Split($doneRecords, '\r\n|\n|\r')) {
-        if ($line -match '^(?:[ \t]*| {0,3}(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*)$') {
-            continue
+    $doneLines = (ConvertTo-MdhTodoLines -Content $doneContent).Lines
+    $doneBlocks = @(Get-MdhTodoBlocks -Content $doneContent -History -BodyOnly)
+    $covered = [Collections.Generic.HashSet[int]]::new()
+    foreach ($block in $doneBlocks) {
+        if (-not $block.IsSafe -or -not $block.IsComplete) {
+            Write-Warning '「## done」に不明確な完了履歴があるため、完了チェックを保持します。'
+            return [pscustomobject]@{ Succeeded = $false }
         }
-        $completedOn = [datetime]::MinValue
-        if ($line -cnotmatch '^- \[TODO (?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\] \S.*: .*\S[ \t]*$' -or
-            -not [datetime]::TryParseExact($Matches.date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
-                [Globalization.DateTimeStyles]::None, [ref]$completedOn)) {
+        for ($index = $block.LineIndex; $index -le $block.Last; $index++) { $null = $covered.Add($index) }
+        $entry = $block.Text + ($block.Suffix -replace '\r\n|\r', "`n")
+        if (-not $existingEntryCounts.ContainsKey($entry)) { $existingEntryCounts[$entry] = 0 }
+        $existingEntryCounts[$entry]++
+    }
+    for ($index = 0; $index -lt $doneLines.Count; $index++) {
+        if ($covered.Contains($index)) { $doneLines[$index] = '' }
+    }
+    $remaining = [regex]::Replace(($doneLines -join "`n"), '(?m)^ {0,3}<!--(?:(?!-->)[\s\S])*-->[ \t]*$', '')
+    foreach ($line in ($remaining -split "`n")) {
+        if ($line -notmatch '^(?:[ \t]*| {0,3}(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*)$') {
             Write-Warning '「## done」に完了履歴として識別できない行があるため、完了チェックを保持します。'
             return [pscustomobject]@{ Succeeded = $false }
         }
-        $entry = $line.Trim()
-        if (-not $existingEntryCounts.ContainsKey($entry)) {
-            $existingEntryCounts[$entry] = 0
-        }
-        $existingEntryCounts[$entry]++
     }
 
     $requestedEntryCounts = [System.Collections.Generic.Dictionary[string, int]]::new(
@@ -479,8 +591,9 @@ function Update-MdhDailyTodoCompletions {
     )
     $entriesToAdd = [System.Collections.Generic.List[string]]::new()
     foreach ($task in $Tasks) {
-        $entry = "- [TODO $DateText] $($task.Section): $($task.Text)"
-        if ($legacyEntries.Contains($entry)) {
+        $header = "- [TODO $DateText] $($task.Section): $($task.Text)"
+        $entry = $header + ($task.Suffix -replace '\r\n|\r', "`n")
+        if ($legacyEntries.Contains($header)) {
             Write-Warning '旧形式の完了履歴に一致する記録があるため、転記せず完了チェックを保持します。'
             return [pscustomobject]@{ Succeeded = $false }
         }
@@ -496,7 +609,7 @@ function Update-MdhDailyTodoCompletions {
             0
         }
         if ($requestedEntryCounts[$entry] -gt $existingCount) {
-            $entriesToAdd.Add($entry)
+            $entriesToAdd.Add($header + $task.Suffix)
         }
     }
 
@@ -543,7 +656,7 @@ function Remove-MdhTodoCompletedTasks {
 
     $document = ConvertTo-MdhTodoLines -Content $Content
     foreach ($task in @($Tasks | Sort-Object LineIndex -Descending)) {
-        $Content = Edit-MdhTodoLines -Content $Content -Document $document -Start $task.LineIndex -Count 1
+        $Content = Edit-MdhTodoLines -Content $Content -Document $document -Start $task.LineIndex -Count ($task.Last - $task.LineIndex + 1)
     }
     return $Content
 }

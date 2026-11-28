@@ -508,7 +508,7 @@ $entry
         $todoPath = Get-MdhTodoPath
         [System.IO.File]::WriteAllText(
             $todoPath,
-            "# TODO`n`n## やること`n- [x] 再試行タスク`n- [x] 再試行タスク`n",
+            "# TODO`n`n## やること`n- [x] 再試行タスク`n  - [x] 子タスク`n- [x] 再試行タスク`n  - [x] 子タスク`n",
             [System.Text.UTF8Encoding]::new($false)
         )
         $script:todoPathForSaveFailure = $todoPath
@@ -563,19 +563,80 @@ $entry
         }
     }
 
-    It 'keeps commented and multiline tasks while archiving standalone tasks exactly once' {
+    It 'transfers complete blocks and leaves commented examples' {
         $day = Get-Date -Format yyyy-MM-dd
         $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
         $path = Get-MdhTodoPath
         $protected = "<!--`n- [x] hidden`n-->`n`n- [x] parent`n`n  continuation`n  - [x] child"
         [IO.File]::WriteAllText($path, "# TODO`n`n$protected`n- [x] standalone`n")
-        $output = (todo 3>&1) -join "`n"
-        $output | Should Match '複数行'
         todo
-        [IO.File]::ReadAllText($path).Contains($protected) | Should Be $true
+        todo
+        [IO.File]::ReadAllText($path) | Should Match 'hidden'
         $history = [IO.File]::ReadAllText($dailyPath)
-        $history | Should Not Match 'hidden|parent|continuation|child'
+        $history | Should Not Match 'hidden'
+        $history | Should Match 'parent[\r\n]+  continuation[\r\n]+  - \[x\] child'
         ([regex]::Matches($history, 'standalone')).Count | Should Be 1
+    }
+
+    It 'counts identical blocks on retry and records different blocks with the same parent' {
+        $day = Get-Date -Format yyyy-MM-dd
+        $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n- [TODO $day] Tasks: parent`r`n  - [x] first`n"
+        $path = Get-MdhTodoPath
+        $same = "- [x] parent`n  - [x] first`n"
+        $tasks = "## Tasks`n$same$same- [x] parent`n    ~~~`n  ## done`n    ~~~`n  - [x] second`n"
+        [IO.File]::WriteAllText($path, $tasks)
+        Update-MdhTodo -DateText $day -NoOpen -RequireArchive
+        $history = [IO.File]::ReadAllText($dailyPath)
+        ([regex]::Matches($history, 'Tasks: parent')).Count | Should Be 3
+        ([regex]::Matches($history, '- \[x\] first')).Count | Should Be 2
+        ([regex]::Matches($history, '- \[x\] second')).Count | Should Be 1
+        [IO.File]::ReadAllText($path) | Should Not Match 'parent'
+        [IO.File]::WriteAllText($path, $tasks)
+        Update-MdhTodo -DateText $day -NoOpen -RequireArchive
+        [IO.File]::ReadAllText($dailyPath) | Should BeExactly $history
+    }
+
+    It 'only counts root tasks for routine definitions and duplicate detection' {
+        $path = Get-MdhTodoRoutinePath
+        [IO.File]::WriteAllText($path, "- [ ] routine`n- [ ] unsupported`n    - [ ] child definition`n")
+        (@(Get-MdhTodoRoutineTasks) -join ',') | Should Be 'routine'
+        $content = "## ルーティン`n`n## Tasks`n- [ ] parent`n    - [x] routine`n"
+        $updated = Update-MdhTodoRoutineSection -Content $content -RoutineTasks @('routine')
+        $updated | Should Match '(?m)^- \[ \] routine'
+    }
+
+    It 'keeps unfinished descendants and protects syntax and adjacent content' {
+        $content = @'
+## Tasks
+- [x] blocked
+    - [x] child
+        - [ ] grandchild
+- [x] ready
+  - [x] child
+
+    ~~~
+    - [ ] example
+    ~~~
+  <!--
+  - [ ] comment
+  -->
+  [reference](./example.md)
+
+Independent text
+- ordinary list
+  ~~~
+  - [x] fenced example
+  ~~~
+  - [x] nested example
+- [x] alone
+'@
+        $tasks = @(Get-MdhTodoCompletedTasks -Content $content)
+        ($tasks.Text -join ',') | Should Be 'ready,alone'
+        $tasks[0].Suffix | Should Match 'reference'
+        $updated = Remove-MdhTodoCompletedTasks -Content $content -Tasks $tasks
+        $updated | Should Match 'grandchild'
+        $updated | Should Match 'Independent text'
+        $updated | Should Match 'nested example'
     }
 
     It 'refuses a Daily with only an HTML example, and Python recognizes completion in a real section' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
@@ -583,7 +644,7 @@ $entry
         $sample = "# ✅ やったこと`n`n<pre>`n# 🤖 自動入力`n## done`n</pre>`n`n"
         $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content $sample
         $path = Get-MdhTodoPath
-        [IO.File]::WriteAllText($path, "# TODO`n`n- [x] parser integration`n")
+        [IO.File]::WriteAllText($path, "# TODO`n`n- [x] parser integration`r`n  - [x] child integration`n    - [x] grandchild integration`n  integration note`n")
         $before = (Get-FileHash -LiteralPath $dailyPath).Hash
         $todoBefore = (Get-FileHash -LiteralPath $path).Hash
         $failure = $null
@@ -596,7 +657,7 @@ $entry
         [IO.File]::AppendAllText($dailyPath, "# 🤖 自動入力`n## done`n")
         Update-MdhTodo -DateText $day -NoOpen -RequireArchive
         $pythonRoot = Join-Path $PSScriptRoot '../../40_scripts/py_scripts'
-        $result = & $env:MDH_TEST_PYTHON_EXECUTABLE -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from mdh_db.parser import parse_daily; print(parse_daily(Path(sys.argv[2]).read_bytes()).completions[0].task)' $pythonRoot $dailyPath
+        $result = & $env:MDH_TEST_PYTHON_EXECUTABLE -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from mdh_db.parser import parse_daily; records = parse_daily(Path(sys.argv[2]).read_bytes()).completions; assert len(records) == 1 and "grandchild integration" in records[0].payload and "integration note" in records[0].payload; print(records[0].task)' $pythonRoot $dailyPath
         $LASTEXITCODE | Should Be 0
         $result | Should Be 'parser integration'
     }

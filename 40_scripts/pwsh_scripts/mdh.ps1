@@ -48,6 +48,7 @@ Remove-Variable MDHConfig, MDHConfigTemplate
 # todo と Quick Links は独立した機能として読み込む。
 . (Join-Path $PSScriptRoot "mdh_todo.ps1")
 . (Join-Path $PSScriptRoot "mdh_quicklinks.ps1")
+. (Join-Path $PSScriptRoot "mdh_open.ps1")
 . (Join-Path $PSScriptRoot "mdh_db.ps1")
 . (Join-Path $PSScriptRoot "mdh_start.ps1")
 . (Join-Path $PSScriptRoot "mdh_aggregate.ps1")

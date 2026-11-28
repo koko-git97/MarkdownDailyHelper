@@ -91,6 +91,114 @@ date: {{DATE}}
         }
     }
 
+    It 'sorts and restricts recurring appointments and renders only eligible overlaps' {
+        function New-TestOutlookItem($Subject, $Start, $End, $AllDayEvent = $false, $Location = '', $MeetingStatus = 0, $ResponseStatus = 0) {
+            [pscustomobject]@{ Subject = $Subject; Start = [datetime]$Start; End = [datetime]$End
+                AllDayEvent = $AllDayEvent; Location = $Location; MeetingStatus = $MeetingStatus; ResponseStatus = $ResponseStatus }
+        }
+        $date = [datetime]'2026-01-02'
+        $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
+        $items = [pscustomobject]@{
+            IncludeRecurrences = $false; SortKey = ''; Filter = ''; Index = 0; Rows = @(
+                (New-TestOutlookItem '出張' '2026-01-01' '2026-01-04' $true),
+                (New-TestOutlookItem '前日だけ' '2026-01-01 21:00' '2026-01-02 00:00'),
+                (New-TestOutlookItem '夜間作業' '2026-01-01 22:00' '2026-01-02 01:00'),
+                (New-TestOutlookItem '瞬間' '2026-01-02' '2026-01-02'),
+                (New-TestOutlookItem '祝日' '2026-01-02' '2026-01-03' $true),
+                (New-TestOutlookItem 'キャンセル' '2026-01-02 08:00' '2026-01-02 09:00' $false '' 5),
+                (New-TestOutlookItem '受信キャンセル' '2026-01-02 08:30' '2026-01-02 09:00' $false '' 7),
+                (New-TestOutlookItem '辞退' '2026-01-02 09:00' '2026-01-02 10:00' $false '' 3 4),
+                (New-TestOutlookItem "朝会`r`n<!-- MDH:APPOINTMENTS:END -->" '2026-01-02 09:30' '2026-01-02 10:00' $false '会議室 [A]' 3 2),
+                (New-TestOutlookItem '翌日' '2026-01-03' '2026-01-03 01:00')
+            )
+        }
+        $items | Add-Member ScriptMethod Sort { param($Key) $this.SortKey = $Key }
+        $items | Add-Member ScriptMethod Restrict {
+            param($Filter)
+            if (-not $this.IncludeRecurrences -or $this.SortKey -ne '[Start]') { throw 'invalid order' }
+            $this.Filter = $Filter
+            return $this
+        }
+        $items | Add-Member ScriptMethod GetFirst { $this.Index = 0; return $this.Rows[0] }
+        $items | Add-Member ScriptMethod GetNext { $this.Index++; return $this.Rows[$this.Index] }
+        $folder = [pscustomobject]@{ Items = $items }
+        $namespace = [pscustomobject]@{ Folder = $folder }
+        $namespace | Add-Member ScriptMethod GetDefaultFolder { param($Kind) if ($Kind -ne 9) { throw 'not calendar' }; $this.Folder }
+        $script:testOutlookApplication = [pscustomobject]@{ Namespace = $namespace }
+        $script:testOutlookApplication | Add-Member ScriptMethod GetNamespace { param($Kind) if ($Kind -ne 'MAPI') { throw 'not MAPI' }; $this.Namespace }
+        Mock New-Object { $script:testOutlookApplication } -ParameterFilter { $ComObject -eq 'Outlook.Application' }
+
+        $result = Get-MdhDailyAppointments -Date $date
+        $result.Status | Should Be 'Available'
+        $items.Filter | Should Be ("[Start] < '{0}' AND [End] >= '{1}'" -f $date.AddDays(1).ToString('g'), $date.ToString('g'))
+        ($result.Appointments -join "`n") | Should Be (@(
+            '- [終日 01/01-01/03] 出張', '- [終日] 祝日', '- 01/01 22:00-01/02 01:00 夜間作業', '- 00:00-00:00 瞬間',
+            '- 09:30-10:00 朝会 &lt;\!-- MDH:APPOINTMENTS:END --&gt; @会議室 \[A\]'
+        ) -join "`n")
+    }
+
+    It 'keeps managed and manual entries when a calendar lookup fails and hides exception details' {
+        Mock New-Object { throw 'synthetic sensitive COM failure' } -ParameterFilter { $ComObject -eq 'Outlook.Application' }
+        $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
+        $script:MDH_CONFIG.daily.update_links = $false
+        $date = [datetime]'2026-01-02'
+        $output = @(Update-MdhDailyFile -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
+        $output | Should Match '既定カレンダーから予定を取得できませんでした'
+        $output | Should Not Match 'synthetic sensitive'
+        [IO.File]::ReadAllText((Get-MdhDailyPath -DateText '2026-01-02')) | Should Not Match '予定なし'
+        $fixture = Get-TestMdhDailyContent -Appointments '- keep calendar entry'
+        $target = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $fixture
+
+        Mock Get-MdhOutlookAppointments {
+            [pscustomobject]@{ Start = [datetime]'2026-01-02 09:00'; End = [datetime]'2026-01-02 10:00'; Subject = 'partial' }
+            throw 'synthetic interrupted lookup'
+        }
+        $output = @(Update-MdhDailyFile -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
+        $output | Should Match '既定カレンダーから予定を取得できませんでした'
+        $output | Should Not Match 'synthetic interrupted'
+        [IO.File]::ReadAllText($target) | Should Be $fixture
+    }
+
+    It 'requires a boolean opt-in and applies the schedule update switch only to existing dailies' {
+        Mock Get-MdhOutlookAppointments {}
+        $date = [datetime]'2026-01-02'
+        $daily = $script:MDH_CONFIG.daily
+        $daily.update_links = $false
+        $daily.update_schedule = $false
+        $target = Get-MdhDailyPath -DateText '2026-01-02'
+
+        $missing = Get-MdhDailyAppointments -Date $date
+        $missing.Status | Should Be 'Unavailable'
+        $missing.Message | Should Be ''
+        $daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue 'false'
+        (Get-MdhDailyAppointments -Date $date).Message | Should Match 'outlook_enabled'
+        $daily.outlook_enabled = $false
+        (Get-MdhDailyAppointments -Date $date).Message | Should Be ''
+        Assert-MockCalled Get-MdhOutlookAppointments -Times 0 -Exactly -Scope It
+
+        $daily.outlook_enabled = $true
+        Update-MdhDailyFile -TargetDate $date -NoOpen
+        [IO.File]::ReadAllText($target) | Should Match '- 予定なし'
+        $fixture = Get-TestMdhDailyContent -Appointments '- stale'
+        $fixture = $fixture -replace '\r?\n', "`r`n"
+        $null = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $fixture -Utf8Bom
+        Update-MdhDailyFile -TargetDate $date -NoOpen
+        [IO.File]::ReadAllText($target) | Should Be $fixture
+        Assert-MockCalled Get-MdhOutlookAppointments -Times 1 -Exactly -Scope It
+
+        $daily.update_schedule = $true
+        $daily.outlook_enabled = $false
+        Update-MdhDailyFile -TargetDate $date -NoOpen
+        [IO.File]::ReadAllText($target) | Should Be $fixture
+        $daily.outlook_enabled = $true
+        Update-MdhDailyFile -TargetDate $date -NoOpen
+        Assert-MockCalled Get-MdhOutlookAppointments -Times 2 -Exactly -Scope It
+        $updated = [IO.File]::ReadAllText($target)
+        $updated | Should Be ($fixture.Replace('- stale', '- 予定なし'))
+        ($updated -replace '\r\n', '') | Should Not Match '[\r\n]'
+        ([IO.File]::ReadAllBytes($target)[0..2] -join ',') | Should Be '239,187,191'
+    }
+
     It 'creates new dailies through daily and mdtoday entry points' {
         Mock Open-IfExist {}
         Mock Get-MdhDailyAppointments {

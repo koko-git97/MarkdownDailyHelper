@@ -1,7 +1,7 @@
 """Parse Daily Markdown bytes without modifying the source."""
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 import re
 
@@ -229,7 +229,9 @@ def _completion_line(source: Source, span: Span) -> Completion | None:
 def _classify_done(source: Source, heading: Heading, end: int, tokens: list[Token], base: int, *, managed: bool) -> tuple[Completion, ...]:
     records = []
     ignored_lines = set()
-    eligible_lines = set()
+    eligible_lines = {}
+    invalid_nested = set()
+    stop = bisect_right(source.line_starts, end) - 1
     for token in tokens:
         if token.map is None:
             continue
@@ -237,7 +239,21 @@ def _classify_done(source: Source, heading: Heading, end: int, tokens: list[Toke
         if not heading.span.end <= span.start < end:
             continue
         if token.type == "list_item_open" and token.level == 1 and token.markup == "-":
-            eligible_lines.add(span.line - 1)
+            eligible_lines[span.line - 1] = min(base + token.map[1], stop)
+        elif token.level > 1:
+            if token.type == "list_item_open" and re.match(
+                    r"^ +(?:[-*+]|[0-9]{1,9}[.)]) +\[ \] +\S", source.text_at(span)):
+                invalid_nested.add(span.line - 1)
+            elif token.type == "fence" and source.text_at(span).lstrip(" ").startswith(token.markup):
+                last = base + token.map[1] - 1
+                closer = source.text_at(source.lines(last, last + 1)).strip()
+                if last == span.line - 1 or not re.fullmatch(
+                        re.escape(token.markup[0]) + "{%d,}" % len(token.markup), closer):
+                    invalid_nested.add(span.line - 1)
+            elif token.type == "html_block":
+                text = source.text_at(span).lstrip(" ")
+                if text.startswith("<!--") and "-->" not in text:
+                    invalid_nested.add(span.line - 1)
         elif token.level == 0 and (
             token.type == "hr" or (
                 token.type == "html_block" and COMMENT.fullmatch(token.content.strip())
@@ -247,17 +263,35 @@ def _classify_done(source: Source, heading: Heading, end: int, tokens: list[Toke
             ignored_lines.update(range(base + token.map[0], base + token.map[1]))
 
     first = bisect_right(source.line_starts, heading.span.end) - 1
-    stop = bisect_right(source.line_starts, end) - 1
     substantive = []
-    for index in range(first, stop):
+    index = first
+    while index < stop:
         span = source.lines(index, index + 1)
         if index in ignored_lines or not source.text_at(span).strip():
+            index += 1
             continue
         record = _completion_line(source, span) if index in eligible_lines else None
-        if record:
-            records.append(record)
-        else:
+        if record is None:
             substantive.append(span)
+            index += 1
+            continue
+        item_stop = eligible_lines[index]
+        while item_stop > index + 1 and not source.text_at(source.lines(item_stop - 1, item_stop)).strip():
+            item_stop -= 1
+        tail = source.text_at(source.lines(index + 1, item_stop))
+        if (invalid_nested.isdisjoint(range(index + 1, item_stop))
+                and all(not line.strip() or line.startswith("  ") for line in EOL.split(tail))):
+            if tail:
+                record = replace(record, payload=record.payload + "\n" + tail.rstrip("\r\n"),
+                                 span=source.lines(index, item_stop))
+            records.append(record)
+            index = item_stop
+        else:
+            # CommonMark permits lazy continuations and implicitly closed fences.
+            # Completion records require explicit ownership and valid contents.
+            records.append(record)
+            substantive.append(source.lines(index + 1, item_stop))
+            index = item_stop
     if substantive and (managed or records):
         raise ParseError("INVALID_MANAGED_DONE" if managed else "MIXED_LEGACY_DONE", substantive[0])
     return tuple(records)

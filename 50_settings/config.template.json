@@ -6,7 +6,8 @@
   "daily": {
     "template": "50_settings\\templates\\DailyTemplate.md",
     "update_links": true,
-    "update_schedule": true
+    "update_schedule": true,
+    "outlook_enabled": false
   },
   "startup": {
     "open_files": [
@@ -18,6 +19,9 @@
   "todo": {
     "file": "{quicknotes}\\00_TODO.md",
     "routine_file": "50_settings\\templates\\TodoRoutine.md"
+  },
+  "quicklinks": {
+    "file": "{quicknotes}\\quicklinks.md"
   },
   "dotfiles": {
     "destination": "",

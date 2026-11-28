@@ -38,7 +38,7 @@ Describe 'MDH installer' {
         (Get-FileHash -LiteralPath $profileFile).Hash | Should Be $hash
         (Get-Item -LiteralPath $profileFile).LastWriteTimeUtc | Should Be $original.LastWriteTimeUtc
         . $profileFile
-        (Get-Command daily, mdtoday, todo, quicklinks, mdstart, md-db, mdsearch, mdreverse, mdrun, mdversion, mdlist, mdhelp).Count | Should Be 12
+        (Get-Command daily, mdtoday, todo, quicklinks, mdopen, mdstart, md-db, mdsearch, mdreverse, mdrun, mdversion, mdlist, mdhelp).Count | Should Be 13
         (mdversion -Raw).version | Should Be ([IO.File]::ReadAllText((Join-Path $repository 'VERSION')).Trim())
         (mdlist -Raw).status | Should Be 'success'
         (mdhelp mdversion).Synopsis | Should Match 'バージョン'

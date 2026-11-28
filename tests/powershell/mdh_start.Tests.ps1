@@ -76,20 +76,63 @@ Describe 'mdstart' {
 
     It 'creates Daily before TODO, then checks Status and rebuilds once without Sync' {
         [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] before startup")
-        $output = (mdstart -NoOpen 6>&1) -join "`n"
+        $output = (mdstart -NoOpen -Profile 6>&1) -join "`n"
         ($script:startupCalls -join ',') | Should Be 'status,rebuild'
         [IO.File]::ReadAllText((Get-MdhDailyPath -DateText $script:startupDate)) | Should Match 'before startup'
         [IO.File]::ReadAllText((Get-MdhTodoPath)) | Should Not Match 'before startup'
         $output | Should Match 'rebuild 完了'
+        $output | Should Match '(?m)^DB Status\s+\d+ ms$'
+        $output | Should Match '(?m)^DB Rebuild\s+\d+ ms$'
+        $output | Should Match '(?m)^DB Sync\s+-\s+Skipped$'
+        $output | Should Match '(?m)^VS Code\s+-\s+Skipped$'
         $script:startupOpened.Count | Should Be 0
     }
 
     It 'syncs an initialized DB without rebuilding' {
         $script:startupStatus.initialized = $true
         $script:startupStatus.generation = 'db-0123456789abcdef0123456789abcdef.sqlite'
-        $output = (mdstart -NoOpen 6>&1) -join "`n"
+        $output = (mdstart -NoOpen -Profile 6>&1) -join "`n"
         ($script:startupCalls -join ',') | Should Be 'status,sync'
         $output | Should Match 'sync 完了'
+        $output | Should Match '(?m)^DB Status\s+\d+ ms$'
+        $output | Should Match '(?m)^DB Sync\s+\d+ ms$'
+        $output | Should Match '(?m)^DB Rebuild\s+-\s+Skipped$'
+    }
+
+    It 'adds only host output and leaves the startup files and settings unchanged on a repeat run' {
+        $configBefore = $script:MDH_CONFIG | ConvertTo-Json -Depth 10 -Compress
+        $normal = (mdstart -NoOpen -SkipDb 6>&1) -join "`n"
+        $normal | Should Not Match '\[Performance Profile\]'
+        $snapshot = {
+            @(Get-ChildItem -LiteralPath $script:MDHRoot -Recurse -Force | Sort-Object FullName | ForEach-Object {
+                $_.FullName
+                if (-not $_.PSIsContainer) { (Get-FileHash -LiteralPath $_.FullName).Hash }
+            }) -join '|'
+        }
+        $filesBefore = & $snapshot
+        $script:startupClockReads = 0
+
+        $profile = @(mdstart -Profile -NoOpen -SkipDb -InformationVariable information 6>$null)
+        $profile.Count | Should Be 0
+        $display = ($information | ForEach-Object MessageData) -join "`n"
+        $display | Should Match '(?s)VS Code : 省略.*\[Performance Profile\]'
+        foreach ($stage in 'Daily', 'TODO', 'Other', 'Total') {
+            $display | Should Match "(?m)^$stage\s+\d+ ms$"
+        }
+        $display | Should Match '(?m)^VS Code\s+-\s+Skipped$'
+        (& $snapshot) | Should Be $filesBefore
+        ($script:MDH_CONFIG | ConvertTo-Json -Depth 10 -Compress) | Should Be $configBefore
+    }
+
+    It 'displays elapsed time and preserves an unexpected terminating error' {
+        Mock Get-Date { throw 'startup clock failed' }
+        $output = & {
+            try { mdstart -Profile -NoOpen -SkipDb }
+            catch { $_.Exception.Message }
+        } 6>&1
+        ($output -join "`n") | Should Match '(?m)^Total\s+\d+ ms$'
+        ($output -join "`n") | Should Match '(?m)^Daily\s+-\s+Skipped$'
+        ($output | Where-Object { $_ -is [string] }) | Should Be 'startup clock failed'
     }
 
     It 'repeats the same date without duplicating Daily, TODO history or routines' {
@@ -157,22 +200,29 @@ Describe 'mdstart' {
     It 'stops TODO and DB when the Daily template is missing and opens existing files' {
         $script:MDH_CONFIG.startup.open_files = @('{quicknotes}', '{today_daily}')
         $script:MDH_CONFIG.daily.template = Join-Path $script:MDHRoot 'missing-template.md'
-        $output = (mdstart 3>&1 6>&1) -join "`n"
+        $output = (mdstart -Profile 3>&1 6>&1) -join "`n"
         $output | Should Match 'Daily : 失敗'
         $output | Should Match '省略（Daily 失敗）'
         (Test-Path -LiteralPath (Get-MdhTodoPath)) | Should Be $false
         $script:startupCalls.Count | Should Be 0
         $script:startupOpened.Count | Should Be 1
+        $output | Should Match '(?m)^Daily\s+\d+ ms\s+Failed$'
+        $output | Should Match '(?m)^TODO\s+-\s+Skipped$'
+        $output | Should Match '(?m)^DB Status\s+-\s+Skipped$'
+        $output | Should Match '(?m)^VS Code\s+\d+ ms\s+Warning$'
     }
 
     It 'stops DB and preserves checked TODO when Daily cannot accept archive entries' {
         $null = Set-TestStartupDaily -DateText $script:startupDate -Content "# Manual content`n"
         [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] keep this")
-        $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
+        $output = (mdstart -Profile -NoOpen 3>&1 6>&1) -join "`n"
         $output | Should Match 'TODO  : 失敗'
         $output | Should Match '省略（TODO 失敗）'
         [IO.File]::ReadAllText((Get-MdhTodoPath)) | Should Match '\[x\] keep this'
         $script:startupCalls.Count | Should Be 0
+        $output | Should Match '(?m)^Daily\s+\d+ ms$'
+        $output | Should Match '(?m)^TODO\s+\d+ ms\s+Failed$'
+        $output | Should Match '(?m)^DB Status\s+-\s+Skipped$'
     }
 
     It 'treats missing routine definitions as a TODO warning and still checks DB' {
@@ -185,9 +235,12 @@ Describe 'mdstart' {
 
     It 'stops on a Status process failure' {
         $script:startupDbResponses.status.exit_code = 3
-        $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
+        $output = (mdstart -NoOpen -Profile 3>&1 6>&1) -join "`n"
         $output | Should Match 'status 失敗'
         ($script:startupCalls -join ',') | Should Be 'status'
+        $output | Should Match '(?m)^DB Status\s+\d+ ms\s+Failed$'
+        $output | Should Match '(?m)^DB Sync\s+-\s+Skipped$'
+        $output | Should Match '(?m)^DB Rebuild\s+-\s+Skipped$'
     }
 
     It 'rejects an invalid Status Boolean or exit-code type' {
@@ -216,10 +269,13 @@ Describe 'mdstart' {
 
     It 'does not retry a failed Rebuild or call Sync, and continues opening files' {
         $script:startupDbResponses.rebuild.exit_code = 6
-        $output = (mdstart 3>&1 6>&1) -join "`n"
+        $output = (mdstart -Profile 3>&1 6>&1) -join "`n"
         $output | Should Match 'rebuild 失敗'
         ($script:startupCalls -join ',') | Should Be 'status,rebuild'
         $script:startupOpened.Count | Should Be 2
+        $output | Should Match '(?m)^DB Status\s+\d+ ms$'
+        $output | Should Match '(?m)^DB Rebuild\s+\d+ ms\s+Failed$'
+        $output | Should Match '(?m)^DB Sync\s+-\s+Skipped$'
     }
 
     It 'reports Sync failure and leaves the Daily available' {
@@ -239,10 +295,11 @@ Describe 'mdstart' {
         $script:startupDbResponses.sync.result.completed = $false
         $script:startupDbResponses.sync.result.failed = 1
         $script:startupDbResponses.sync.diagnostics = @([pscustomobject]@{ code = 'INVALID_DAILY_DATE' })
-        $output = (mdstart 3>&1 6>&1) -join "`n"
+        $output = (mdstart -Profile 3>&1 6>&1) -join "`n"
         $output | Should Match 'sync 警告付き完了'
         $output | Should Match 'INVALID_DAILY_DATE'
         $script:startupOpened.Count | Should Be 2
+        $output | Should Match '(?m)^DB Sync\s+\d+ ms\s+Warning$'
     }
 
     It 'uses the startup date across midnight, opens in order, and deduplicates normalized paths' {
@@ -253,7 +310,7 @@ Describe 'mdstart' {
         $script:MDH_CONFIG.startup.open_files = @('{today_daily}', 'Daily\2026\2026-11\..\2026-11\2026-11-23.md',
             'missing.md', '{previous_daily}', '{quicknotes}')
         [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] midnight")
-        $output = (mdstart -SkipDb -Verbose 3>&1 4>&1 6>&1) -join "`n"
+        $output = (mdstart -SkipDb -Verbose -Profile 3>&1 4>&1 6>&1) -join "`n"
         $output | Should Match 'VS Code : 表示要求 3 件、警告 1 件'
         $output | Should Match 'missing\.md'
         $output | Should Match '省略（-SkipDb）'
@@ -261,6 +318,10 @@ Describe 'mdstart' {
         [IO.File]::ReadAllText($today) | Should Match '\[TODO 2026-11-23\].*midnight'
         $script:startupCalls.Count | Should Be 0
         $script:startupClockReads | Should Be 1
+        $output | Should Match '(?m)^DB Status\s+-\s+Skipped$'
+        $output | Should Match '(?m)^DB Sync\s+-\s+Skipped$'
+        $output | Should Match '(?m)^DB Rebuild\s+-\s+Skipped$'
+        $output | Should Match '(?m)^VS Code\s+\d+ ms\s+Warning$'
     }
 
     It 'reports a VS Code launch error while keeping Markdown and DB successes' {

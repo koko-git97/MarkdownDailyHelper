@@ -16,8 +16,10 @@
 | `paths.aggregate` | 空欄なら `10_Aggregate`。Concept集約とindexの保存先 |
 | `daily.template` | 実在するテンプレートを指定。現在のファイルは `50_settings\templates\DailyTemplate.md` |
 | `daily.update_links` | 既存日報の前後リンク更新を制御 |
-| `daily.update_schedule` | 既存日報の予定取得・管理領域更新を制御 |
+| `daily.update_schedule` | Outlookが有効な場合の既存日報の予定取得・管理領域更新を制御。`false` なら既存日報を維持 |
+| `daily.outlook_enabled` | JSONの `true` で Classic Outlook の予定取得を有効化。既定は `false` |
 | `todo.file` | todoファイルの保存先。既定は `{quicknotes}\00_TODO.md` |
+| `quicklinks.file` | mdopenで読み込むQuickLinksファイル。既定は `{quicknotes}\quicklinks.md` |
 | `todo.routine_file` | ルーティン元ファイル。既定は `50_settings\templates\TodoRoutine.md` |
 
 新しく作成される `config.json` は新テンプレートを参照します。既存の `config.json` が旧テンプレートや存在しない `mdtoday.md` を参照している場合は、次の値に変更してから MDH を再読み込みしてください。
@@ -68,10 +70,24 @@ PowerShell セッションで読み込まれている設定は、初期化時に
 }
 ```
 
-予定の外部取得は未実装です。`daily.update_schedule` を有効にしても外部予定は取得されません。
+既存の `config.json` で `daily.outlook_enabled` を JSON の真偽値 `true` にすると、Classic Outlook の既定カレンダーから日報の対象日に重なる予定を取得します。既存の `daily` オブジェクトに項目を追加し、MDHを読み込み直してください。未設定・`false`・不正な値の場合はOutlookにアクセスしません。`mdlist config` で有効値を確認できます。
+
+`daily.update_schedule` が `false` の場合も、新規日報はOutlookが有効なら予定を取得します。既存日報を更新するには両方を有効にしてください。
 
 ## DBの保存先とPython
 
 `50_settings/config.json` の任意の `db` セクションに `store_dir` と `python` を指定できます。どちらも文字列で、相対パスはMDHルート基準です。既定のストアは `%LOCALAPPDATA%\MarkdownDailyHelper\db\<識別子>` です。識別子はWindowsの大文字・小文字と区切りを正規化したMDHルートの絶対パスから生成する64桁のSHA-256です。
 
 MDHルートを移動すると既定のストアも変わります。日報ルートだけを変更した場合は、`md-db -Status` で現在の設定と索引のルートを確認してください。不一致時の初回構築手順は運用・検証を参照してください。
+
+## QuickLinksの配置
+
+`quicklinks.file` を省略すると `{quicknotes}\quicklinks.md` を使用します。絶対パス、MDHルート相対パス、および `{quicknotes}`、`{MDH_root}`、`{daily}` のパス参照を使用できます。
+
+```json
+"quicklinks": {
+  "file": "{quicknotes}\\links.md"
+}
+```
+
+`mdlist config` の `quicklinks_file` に解決済みのパスを表示します。初回の `mdopen` 実行前に、保存先の親ディレクトリを用意してください。構文と操作は[コマンドリファレンス](04_commands.md#mdopen)を参照してください。

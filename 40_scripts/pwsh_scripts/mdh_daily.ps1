@@ -191,20 +191,123 @@ function Get-MdhDailyNavigation {
     return $links -join ' | '
 }
 
-# 予定の取得元がない場合は、取得成功の「予定なし」と区別する。
+function Release-MdhOutlookReference {
+    param($Reference)
+    if ($null -ne $Reference -and [Runtime.InteropServices.Marshal]::IsComObject($Reference)) {
+        try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($Reference) }
+        catch { Write-Verbose 'Outlook COM 参照を解放できませんでした。' }
+    }
+}
+
+function Get-MdhOutlookAppointments {
+    [CmdletBinding()]
+    param([datetime]$Date)
+
+    $day = $Date.Date
+    $nextDay = $day.AddDays(1)
+    # Jet はローカル時刻を地域設定に従って比較する。秒を含まない短い形式を使う。
+    $from = $day.ToString('g').Replace("'", "''")
+    $to = $nextDay.ToString('g').Replace("'", "''")
+    $application = $namespace = $calendar = $items = $restricted = $null
+    $appointments = [Collections.Generic.List[object]]::new()
+    try {
+        $application = New-Object -ComObject Outlook.Application -ErrorAction Stop
+        $namespace = $application.GetNamespace('MAPI')
+        $calendar = $namespace.GetDefaultFolder(9) # olFolderCalendar
+        $items = $calendar.Items
+        [void]$items.Sort('[Start]')
+        $items.IncludeRecurrences = $true
+        # 当日 00:00 の長さ 0 の予定も候補に残し、正確な境界は下で判定する。
+        $restricted = $items.Restrict("[Start] < '$to' AND [End] >= '$from'")
+        for ($item = $restricted.GetFirst(); $null -ne $item; $item = $restricted.GetNext()) {
+            try {
+                $start = [datetime]$item.Start
+                if ($start -ge $nextDay) { break }
+                $end = [datetime]$item.End
+                if ($end -le $day -and -not ($start -eq $end -and $start -eq $day)) { continue }
+                # olMeetingCanceled, olMeetingReceivedAndCanceled, olResponseDeclined
+                if ($item.MeetingStatus -in 5, 7 -or $item.ResponseStatus -eq 4) { continue }
+                $appointments.Add([pscustomobject]@{
+                    Subject = [string]$item.Subject
+                    Start = $start
+                    End = $end
+                    AllDayEvent = [bool]$item.AllDayEvent
+                    Location = [string]$item.Location
+                })
+            }
+            finally {
+                Release-MdhOutlookReference $item
+            }
+        }
+    }
+    finally {
+        Release-MdhOutlookReference $restricted
+        Release-MdhOutlookReference $items
+        Release-MdhOutlookReference $calendar
+        Release-MdhOutlookReference $namespace
+        Release-MdhOutlookReference $application
+    }
+    return $appointments
+}
+
+function ConvertTo-MdhOutlookMarkdownText {
+    param([string]$Text)
+
+    $line = ($Text -replace '[\p{Cc}\p{Zl}\p{Zp}]+', ' ').Trim()
+    $line = $line.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+    return [regex]::Replace($line, '[\\\x60*_\[\]~|!]', '\$0')
+}
+
+function Format-MdhOutlookAppointment {
+    param($Appointment)
+
+    $start = $Appointment.Start
+    $end = $Appointment.End
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $period = if ($Appointment.AllDayEvent) {
+        # Outlook の終日予定の終了日は排他的。
+        $lastDay = $end.AddTicks(-1).Date
+        if ($lastDay -gt $start.Date) {
+            '[終日 {0}-{1}]' -f $start.ToString('MM/dd', $culture), $lastDay.ToString('MM/dd', $culture)
+        }
+        else { '[終日]' }
+    }
+    else {
+        $format = if ($start.Date -eq $end.Date) { 'HH:mm' } else { 'MM/dd HH:mm' }
+        '{0}-{1}' -f $start.ToString($format, $culture), $end.ToString($format, $culture)
+    }
+
+    $subject = ConvertTo-MdhOutlookMarkdownText $Appointment.Subject
+    if (-not $subject) { $subject = '（件名なし）' }
+    $location = ConvertTo-MdhOutlookMarkdownText $Appointment.Location
+    $suffix = if ($location) { " @$location" } else { '' }
+    return "- $period $subject$suffix"
+}
+
 function Get-MdhDailyAppointments {
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [datetime]$Date
-    )
+    param([Parameter(Mandatory)][datetime]$Date)
 
-    # 予定の取得元がない場合は、取得成功の「予定なし」と区別する。
-    return [pscustomobject]@{
-        Status       = 'Unavailable'
-        Appointments = @()
-        Message      = '予定取得機能はまだ利用できません。'
+    $result = [pscustomobject]@{ Status = 'Unavailable'; Appointments = @(); Message = '' }
+    $value = $script:MDH_CONFIG.daily.outlook_enabled
+    if (-not (Test-MdhOutlookEnabled $value)) {
+        if ($null -ne $value -and $value -isnot [bool]) {
+            $result.Message = 'daily.outlook_enabled には true または false を指定してください。'
+        }
+        return $result
     }
+
+    try {
+        $appointments = @(Get-MdhOutlookAppointments -Date $Date -ErrorAction Stop |
+            Sort-Object @{ Expression = { -not $_.AllDayEvent } }, Start, End, Subject, Location |
+            ForEach-Object { Format-MdhOutlookAppointment $_ })
+        $result.Appointments = $appointments
+        $result.Status = 'Available'
+    }
+    catch {
+        $result.Message = 'Classic Outlook の既定カレンダーから予定を取得できませんでした。'
+    }
+    return $result
 }
 
 # 予定取得結果を標準化する。
@@ -221,8 +324,7 @@ function ConvertTo-MdhDailyAppointmentResult {
     }
 
     $messageProperty = $Result.PSObject.Properties['Message']
-    $message = if ($messageProperty -and
-        -not [string]::IsNullOrWhiteSpace([string]$messageProperty.Value)) {
+    $message = if ($messageProperty) {
         [string]$messageProperty.Value
     }
     else {
@@ -619,7 +721,7 @@ function Update-MdhDailyFile {
                 $appointments = @('- 予定なし')
             }
         }
-        elseif ($appointmentResult) {
+        elseif ($appointmentResult.Message) {
             Write-Warning ([string]$appointmentResult.Message)
         }
 
@@ -656,11 +758,12 @@ function Update-MdhDailyFile {
 
             if ($appointmentResult.Status -eq 'Available') {
                 $appointments = @($appointmentResult.Appointments)
+                if ($appointments.Count -eq 0) { $appointments = @('- 予定なし') }
                 $dailyContent = Update-MdhDailyAppointments `
                     -Content $dailyContent `
                     -Appointments $appointments
             }
-            elseif ($appointmentResult) {
+            elseif ($appointmentResult.Message) {
                 Write-Warning ([string]$appointmentResult.Message)
             }
         }

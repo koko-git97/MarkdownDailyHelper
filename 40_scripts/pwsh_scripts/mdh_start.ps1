@@ -1,6 +1,10 @@
 function Invoke-MdhStartupDb {
+    param([hashtable]$ProfileStages)
+
     $operation = 'status'
+    $profileStage = $null
     try {
+        if ($null -ne $ProfileStages) { $profileStage = Start-MdhProfileStage $ProfileStages 'DB Status' }
         $response = Invoke-MdhDbCommand -Operation $operation
         Assert-MdhStartupDbResponse -Response $response -Operation $operation
         $state = $response.result
@@ -29,6 +33,12 @@ function Invoke-MdhStartupDb {
             throw 'DB が正常な未初期化状態であることを確認できません。'
         }
 
+        if ($null -ne $profileStage) {
+            $profileStage.Timer.Stop()
+            $profileStage.State = 'OK'
+            $profileStage = $null
+        }
+
         $arguments = @()
         if ($state.initialized) {
             $operation = 'sync'
@@ -38,6 +48,7 @@ function Invoke-MdhStartupDb {
             $arguments = @('--only-if-uninitialized')
         }
         Write-Verbose "DB $operation"
+        if ($null -ne $ProfileStages) { $profileStage = Start-MdhProfileStage $ProfileStages "DB $operation" }
         $response = Invoke-MdhDbCommand -Operation $operation -Arguments $arguments
         Assert-MdhStartupDbResponse -Response $response -Operation $operation
         $result = $response.result
@@ -54,6 +65,7 @@ function Invoke-MdhStartupDb {
                 ($result.PSObject.Properties['incomplete'] -and $result.incomplete -ne $false)) {
                 $detail = $response.diagnostics.code -join ', '
                 Write-Warning "DB Sync は不完全です（failed=$($result.failed), missing=$($result.missing)）。$detail"
+                if ($null -ne $profileStage) { $profileStage.State = 'Warning' }
                 return 'Sync WARNING'
             }
         }
@@ -61,11 +73,15 @@ function Invoke-MdhStartupDb {
             ($result.indexed -isnot [int] -and $result.indexed -isnot [long]) -or $result.indexed -lt 0) {
             throw 'Rebuild の結果が不正です。'
         }
+        if ($null -ne $profileStage) { $profileStage.State = 'OK' }
         return "$operation OK"
     }
     catch {
         Write-Warning "DB ${operation}: $($_.Exception.Message)"
         return "$operation FAILED"
+    }
+    finally {
+        if ($null -ne $profileStage) { $profileStage.Timer.Stop() }
     }
 }
 
@@ -165,97 +181,139 @@ Daily、TODO、DB の順に処理し、設定された項目を VS Code に表�
 VS Code への表示要求を省略します。
 .PARAMETER SkipDb
 DB の状態確認・同期・再構築を省略します。
+.PARAMETER Profile
+実行した工程と全体の経過時間をサマリーの後に表示します。
 .EXAMPLE
 mdstart -NoOpen -SkipDb
+.EXAMPLE
+mdstart -Profile -NoOpen
 .NOTES
 表示とDBを省略しても日報とTODOを更新することがあります。
 #>
 function mdstart {
     [CmdletBinding()]
-    param([switch]$NoOpen, [switch]$SkipDb)
+    param([switch]$NoOpen, [switch]$SkipDb, [switch]$Profile)
 
-    $ErrorActionPreference = 'Stop'
-    $dateText = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-    $dailyResult = 'FAILED'
-    $todoResult = 'Skip (Daily failed)'
-    $dbResult = 'Skip (Daily failed)'
-    $openResult = 'Skip (-NoOpen)'
-    $dailyWarnings = @()
-    $todoWarnings = @()
-    $openWarnings = @()
+    $profileStages = $null
+    if ($Profile) {
+        $profileTotal = [System.Diagnostics.Stopwatch]::StartNew()
+        $profileStages = @{}
+    }
+    $dailyStage = $todoStage = $openStage = $null
 
     try {
-        Write-Verbose "Daily $dateText"
-        Start-MdhDaily -DateText $dateText -NoOpen -WarningVariable dailyWarnings
-        if (-not (Test-Path -LiteralPath (Get-MdhDailyPath -DateText $dateText) -PathType Leaf)) {
-            throw '当日日報を確認できません。'
-        }
-        $dailyResult = 'OK'
-    }
-    catch {
-        Write-Warning "Daily: $($_.Exception.Message)"
-    }
+        $ErrorActionPreference = 'Stop'
+        $dateText = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        $dailyResult = 'FAILED'
+        $todoResult = 'Skip (Daily failed)'
+        $dbResult = 'Skip (Daily failed)'
+        $openResult = 'Skip (-NoOpen)'
+        $dailyWarnings = @()
+        $todoWarnings = @()
+        $openWarnings = @()
 
-    if ($dailyResult -eq 'OK') {
-        $todoResult = 'FAILED'
-        $dbResult = 'Skip (TODO failed)'
         try {
-            Write-Verbose "TODO $dateText"
-            Update-MdhTodo -DateText $dateText -NoOpen -RequireArchive -WarningVariable todoWarnings
-            $todoResult = if ($todoWarnings.Count) { 'WARNING' } else { 'OK' }
-        }
-        catch {
-            Write-Warning "TODO: $($_.Exception.Message)"
-        }
-        if ($todoResult -ne 'FAILED') {
-            $dbResult = if ($SkipDb) { 'Skip (-SkipDb)' } else {
-                Write-Verbose 'DB Status'
-                Invoke-MdhStartupDb
+            Write-Verbose "Daily $dateText"
+            if ($Profile) { $dailyStage = Start-MdhProfileStage $profileStages 'Daily' }
+            Start-MdhDaily -DateText $dateText -NoOpen -WarningVariable dailyWarnings
+            if (-not (Test-Path -LiteralPath (Get-MdhDailyPath -DateText $dateText) -PathType Leaf)) {
+                throw '当日日報を確認できません。'
+            }
+            $dailyResult = 'OK'
+            if ($null -ne $dailyStage) {
+                $dailyStage.State = if ($dailyWarnings.Count) { 'Warning' } else { 'OK' }
             }
         }
-    }
-    if (-not $NoOpen) {
-        try {
-            Write-Verbose 'Open startup.open_files'
-            $openResult = Open-MdhStartupFiles -DateText $dateText -WarningVariable openWarnings
-        }
         catch {
-            Write-Warning "Open: $($_.Exception.Message)"
-            $openResult = '0 items, display failed'
-            $openWarnings = @($_)
+            Write-Warning "Daily: $($_.Exception.Message)"
+        }
+        finally {
+            if ($null -ne $dailyStage) { $dailyStage.Timer.Stop() }
+        }
+
+        if ($dailyResult -eq 'OK') {
+            $todoResult = 'FAILED'
+            $dbResult = 'Skip (TODO failed)'
+            try {
+                Write-Verbose "TODO $dateText"
+                if ($Profile) { $todoStage = Start-MdhProfileStage $profileStages 'TODO' }
+                Update-MdhTodo -DateText $dateText -NoOpen -RequireArchive -WarningVariable todoWarnings
+                $todoResult = if ($todoWarnings.Count) { 'WARNING' } else { 'OK' }
+                if ($null -ne $todoStage) {
+                    $todoStage.State = if ($todoWarnings.Count) { 'Warning' } else { 'OK' }
+                }
+            }
+            catch {
+                Write-Warning "TODO: $($_.Exception.Message)"
+            }
+            finally {
+                if ($null -ne $todoStage) { $todoStage.Timer.Stop() }
+            }
+            if ($todoResult -ne 'FAILED') {
+                $dbResult = if ($SkipDb) { 'Skip (-SkipDb)' } else {
+                    Write-Verbose 'DB Status'
+                    Invoke-MdhStartupDb -ProfileStages $profileStages
+                }
+            }
+        }
+        if (-not $NoOpen) {
+            try {
+                Write-Verbose 'Open startup.open_files'
+                if ($Profile) { $openStage = Start-MdhProfileStage $profileStages 'VS Code' }
+                $openResult = Open-MdhStartupFiles -DateText $dateText -WarningVariable openWarnings
+                if ($null -ne $openStage) {
+                    $openStage.State = if ($openWarnings.Count -or $openResult -like '* warning*') { 'Warning' } else { 'OK' }
+                }
+            }
+            catch {
+                Write-Warning "Open: $($_.Exception.Message)"
+                $openResult = '0 items, display failed'
+                $openWarnings = @($_)
+            }
+            finally {
+                if ($null -ne $openStage) { $openStage.Timer.Stop() }
+            }
+        }
+
+        $overall = if ($dailyResult -eq 'FAILED') { '失敗' }
+        elseif ($todoResult -eq 'FAILED' -or $dbResult -like '*FAILED') { '部分失敗' }
+        elseif ($dailyWarnings.Count -or $todoWarnings.Count -or $openWarnings.Count -or $dbResult -like '*WARNING') {
+            '警告付き完了'
+        }
+        else { '完了' }
+
+        $dailyDisplay = if ($dailyResult -eq 'OK' -and $dailyWarnings.Count) { '警告付き完了' } else { $dailyResult }
+        $stageDisplay = @{
+            OK = '完了'
+            FAILED = '失敗'
+            WARNING = '警告付き完了'
+            'Skip (Daily failed)' = '省略（Daily 失敗）'
+            'Skip (TODO failed)' = '省略（TODO 失敗）'
+            'Skip (-SkipDb)' = '省略（-SkipDb）'
+        }
+        $dbDisplay = if ($stageDisplay.ContainsKey($dbResult)) { $stageDisplay[$dbResult] }
+        else { $dbResult -replace ' OK$', ' 完了' -replace ' FAILED$', ' 失敗' -replace ' WARNING$', ' 警告付き完了' }
+        $openDisplay = switch -Regex ($openResult) {
+            '^Skip ' { '省略（-NoOpen）' }
+            '^Requested (\d+) items?, (\d+) warnings?$' { "表示要求 $($Matches[1]) 件、警告 $($Matches[2]) 件" }
+            '^Requested (\d+) items?$' { "表示要求 $($Matches[1]) 件" }
+            '^0 items, 1 warning$' { '表示要求 0 件、警告 1 件' }
+            default { '表示要求に失敗' }
+        }
+        if ($stageDisplay.ContainsKey($dailyDisplay)) { $dailyDisplay = $stageDisplay[$dailyDisplay] }
+
+        Write-Host "mdstart $dateText | $overall"
+        Write-Host "  Daily : $dailyDisplay"
+        Write-Host "  TODO  : $($stageDisplay[$todoResult])"
+        Write-Host "  DB    : $dbDisplay"
+        Write-Host "  VS Code : $openDisplay"
+    }
+    finally {
+        if ($Profile) {
+            $profileTotal.Stop()
+            Write-MdhPerformanceProfile -Total $profileTotal -Stages $profileStages -Names @(
+                'Daily', 'TODO', 'DB Status', 'DB Sync', 'DB Rebuild', 'VS Code'
+            )
         }
     }
-
-    $overall = if ($dailyResult -eq 'FAILED') { '失敗' }
-    elseif ($todoResult -eq 'FAILED' -or $dbResult -like '*FAILED') { '部分失敗' }
-    elseif ($dailyWarnings.Count -or $todoWarnings.Count -or $openWarnings.Count -or $dbResult -like '*WARNING') {
-        '警告付き完了'
-    }
-    else { '完了' }
-
-    $dailyDisplay = if ($dailyResult -eq 'OK' -and $dailyWarnings.Count) { '警告付き完了' } else { $dailyResult }
-    $stageDisplay = @{
-        OK = '完了'
-        FAILED = '失敗'
-        WARNING = '警告付き完了'
-        'Skip (Daily failed)' = '省略（Daily 失敗）'
-        'Skip (TODO failed)' = '省略（TODO 失敗）'
-        'Skip (-SkipDb)' = '省略（-SkipDb）'
-    }
-    $dbDisplay = if ($stageDisplay.ContainsKey($dbResult)) { $stageDisplay[$dbResult] }
-    else { $dbResult -replace ' OK$', ' 完了' -replace ' FAILED$', ' 失敗' -replace ' WARNING$', ' 警告付き完了' }
-    $openDisplay = switch -Regex ($openResult) {
-        '^Skip ' { '省略（-NoOpen）' }
-        '^Requested (\d+) items?, (\d+) warnings?$' { "表示要求 $($Matches[1]) 件、警告 $($Matches[2]) 件" }
-        '^Requested (\d+) items?$' { "表示要求 $($Matches[1]) 件" }
-        '^0 items, 1 warning$' { '表示要求 0 件、警告 1 件' }
-        default { '表示要求に失敗' }
-    }
-    if ($stageDisplay.ContainsKey($dailyDisplay)) { $dailyDisplay = $stageDisplay[$dailyDisplay] }
-
-    Write-Host "mdstart $dateText | $overall"
-    Write-Host "  Daily : $dailyDisplay"
-    Write-Host "  TODO  : $($stageDisplay[$todoResult])"
-    Write-Host "  DB    : $dbDisplay"
-    Write-Host "  VS Code : $openDisplay"
 }

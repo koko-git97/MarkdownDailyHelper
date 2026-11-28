@@ -63,7 +63,9 @@ function Get-MdhManagementConfig {
         daily_template = $null
         update_links = $config.daily.update_links -ne $false
         update_schedule = $config.daily.update_schedule -ne $false
+        outlook_enabled = (Test-MdhOutlookEnabled $config.daily.outlook_enabled)
         todo_file = $null
+        quicklinks_file = $null
         todo_routine_file = $null
         startup_open_files = @()
     }
@@ -76,6 +78,7 @@ function Get-MdhManagementConfig {
         }
         daily_template = { Get-MdhDailyTemplatePath }
         todo_file = { Get-MdhTodoPath }
+        quicklinks_file = { Get-MdhQuickLinksPath }
         todo_routine_file = { Get-MdhTodoRoutinePath }
     }
     foreach ($field in $resolve.Keys) {

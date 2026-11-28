@@ -22,6 +22,7 @@ Get-Help md-db -Full
 | `mdtoday` | 実装済み（互換入口） | 日報処理を呼ぶ。`-Open` の有無によらず日報を開く |
 | `todo` | 実装済み | todoを更新し、完了タスクを最新日報へ記録して開く |
 | `quicklinks` | 実装済み | todoのQuick Links管理領域だけを更新して開く |
+| `mdopen` | 実装済み | 手入力のQuickLinksを一覧表示し、Alias指定で起動する |
 | `mdstart` | 実装済み | 当日日報・TODO・DB索引を準備し、設定した対象を開く |
 | `mdreverse` | 実装済み | Conceptを指定して日報のTopicを集約 |
 | `mdrun` | 実装済み | 登録済みConceptを集約し、全件成功時にindexを更新 |
@@ -68,7 +69,7 @@ daily -DateText '2026-10-31' -Prev
 - 対象日報の保存後、実在する直近の前後日報のナビゲーションも更新する。`daily.update_links=false` なら既存日報のリンク更新を省略する。隣接日報の読み書きに失敗した場合は日付を報告して停止し、保存済みの日報は保持する。
 - 新規日報のナビゲーションはMarkdownリンク一行で生成し、前後日報がなければ行を省略する。既存日報の正常な旧マーカーは、安全に特定できた範囲だけを移行する。
 - 対象日・ファイルと、そのファイルの新規作成・更新・変更なしを表示し、VS Code が利用可能なら VS Code、そうでなければ OS の既定アプリで開く。
-- 予定の取得元は未実装。新規日報の生成時と予定更新が有効な既存日報の更新時に、取得不能の警告が表示される。
+- `daily.outlook_enabled` を有効にすると、Classic Outlook の既定カレンダーから対象日に重なる予定を取得する。既存日報の予定更新は `daily.update_schedule` に従い、自動管理マーカーの内側だけを更新する。取得できない場合もDaily処理は続行する。
 
 ## 4. `mdtoday`
 
@@ -101,6 +102,8 @@ mdtoday -DateText '2026-10-31' -Open
 ### 概要
 
 Markdownのタスクリストを更新して開く。ルーティン元ファイルからタスク名だけを読み、todo内の全見出しで同名項目がなければH2の `## ルーティン` に未完了として追加する。全見出しの完了チェックを、今日以前の最新の日報の `# 🤖 自動入力` 配下にある一意な `## done` に記録してから整理する。既存の任意見出し・未完了タスク・手入力は保持する。
+
+階層TODOは親とすべての子孫が完了したときに、子孫・補足ごと1件として転記します。記述例は[日常操作ガイド](03_daily-workflow.md)を参照してください。
 
 ### 使用方法
 
@@ -169,6 +172,7 @@ Windowsでは、仮想・マップ済みドライブを通常のドライブ文�
 mdstart
 mdstart -NoOpen
 mdstart -SkipDb
+mdstart -Profile
 mdstart -NoOpen -SkipDb -Verbose
 ```
 
@@ -177,6 +181,9 @@ mdstart -NoOpen -SkipDb -Verbose
 | `-NoOpen` | 自動ファイル表示をすべて省略 |
 | `-SkipDb` | Status・Sync・Rebuildをすべて省略 |
 | `-Verbose` | 実行する段階の詳細ログを表示 |
+| `-Profile` | 各工程と全体の経過時間をサマリーの後にミリ秒で表示。他のオプションと併用可 |
+
+`-Profile` は Daily、TODO、DB Status、DB Sync、DB Rebuild、VS Code、Other、Total を表示する。未実行の工程は `Skipped`、警告付きの工程は `Warning`、失敗した工程は `Failed` と表示する。VS Code は表示対象の解決から起動要求までを計測する。Other は全体から各工程を差し引いた時間。計測結果は画面に表示する。
 
 Statusが正常でDBが未初期化なら一度だけRebuildする。初期化済みならSyncする。Dailyが失敗した場合はTODOとDBを省略し、TODOの更新・完了記録が失敗した場合はDBを省略する。Statusの失敗・不正応答・破損を検出した場合はDB更新を中止する。Syncの部分成功と表示失敗は警告として集計する。利用可能なファイルの表示とサマリーは、先行する段階で失敗しても続行する。
 
@@ -247,8 +254,34 @@ Dailyの `-Raw` は従来の構造化応答を返す。QuickNotesとAllの `-Raw
 ## 管理コマンド
 
 - `mdversion` は読み込み元の製品ルートにある `VERSION` を表示します。`-Raw` は `product` と `version` を持つPowerShellオブジェクト1件を返します。
-- `mdlist [config|concept|type]` の既定は `config` です。`config` はセッションで解決済みのパス、日報・TODO・DB・Python設定、Startupの指定順を表示します。Startupの動的プレースホルダーは設定値のまま表示します。Conceptは実行時に設定ファイルから読み直します。
+- `mdlist [config|concept|type]` の既定は `config` です。`config` はセッションで解決済みのパス、日報・TODO・QuickLinks・DB・Python設定、Startupの指定順を表示します。Startupの動的プレースホルダーは設定値のまま表示します。Conceptは実行時に設定ファイルから読み直します。
 - `mdlist concept` は登録名、Category、キーワード、登録件数を表示します。`-Count` はconcept専用で、集約と同じ照合規則でDaily Markdownを一度走査します。集計失敗時は定義を保持し、`topic_count` を `null` とします。
 - `mdlist type` はDaily Markdownの集約対象Topicを既存のType正規化規則でまとめます。代表名には集約順で最初の表記を用います。未分類は `name`・`key` ともに `null` です。合計件数はSQLiteの全Topic件数と異なる場合があります。
 - `mdlist -Raw` は `contract_version`、`target`、`status`、`result`、`diagnostics` を持つPowerShellオブジェクト1件を返します。取得結果は `success`、`partial`、`error` のいずれかです。不正な引数は引数エラーになります。
 - `mdhelp` は全公開コマンドと概要を表示します。`mdhelp mdsearch -Examples` のように個別ヘルプを参照できます。`-Detailed`・`-Examples`・`-Full` はコマンド名とともに1つだけ指定します。
+
+## `mdopen`
+
+`mdopen` は手入力のQuickLinksをカテゴリー別に表示します。`mdopen docs` はAliasが一致するリンクを1件開きます。`quicklinks` はTODO内のQuick Links管理領域を自動更新します。
+
+```markdown
+# QuickLinks
+
+## 資料
+
+- **操作ガイド** [docs]
+    - `.\操作ガイド.pdf`
+    - 参照資料
+
+- サンプルサイト [site]
+    - `https://example.com`
+
+- 共有資料
+    - `.\共有資料`
+```
+
+H2見出しを省略すると「未分類」に表示されます。親箇条書きの末尾に任意の `[alias]`、子箇条書きに起動先を単独のインラインコードで1つ書きます。その他の子箇条書きは補足に使えます。AliasはASCII英数字、ハイフン、アンダースコアを使用できます。大文字・小文字を区別せず、文書全体で一意にします。`mdopen do<Tab>` で有効なAliasを前方一致で補完できます。ハイフンから始まるAliasは `mdopen '-docs'` のように引用します。
+
+既定の配置は `{quicknotes}\quicklinks.md` です。`quicklinks.file` で変更できます。初回実行時には、既存の親ディレクトリ内にコメント付きの空テンプレートを作成し、その場所を表示します。登録済みのファイルは一覧・補完・起動で読み取ります。相対的な起動先はQuickLinksファイルの親ディレクトリから解決します。
+
+ファイル、フォルダ、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
