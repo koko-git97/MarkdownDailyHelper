@@ -1,4 +1,4 @@
-﻿[CmdletBinding(SupportsShouldProcess)]
+[CmdletBinding(SupportsShouldProcess)]
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -213,7 +213,7 @@ try {
     $scripts = Join-Path $root '40_scripts/pwsh_scripts'
     $loader = Join-Path $scripts 'mdh.ps1'
     foreach ($name in @('mdh', 'mdh_common', 'mdh_init', 'mdh_daily', 'mdh_todo',
-            'mdh_quicklinks', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management')) {
+            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management')) {
         if (-not (Test-Path -LiteralPath (Join-Path $scripts "$name.ps1") -PathType Leaf)) {
             throw "必須スクリプトがありません: $name.ps1"
         }
@@ -226,9 +226,10 @@ try {
     $templatePath = Join-Path $root '50_settings/config.template.json'
     $createConfig = (Get-FileStamp $configPath) -eq 'missing'
     $inputPath = if ($createConfig) { $templatePath } else { $configPath }
-    foreach ($relative in @('VERSION', '50_settings/config.template.json', '50_settings/templates/DailyTemplate.md',
+    foreach ($relative in @('VERSION', '50_settings/config.template.json', '50_settings/CliPalette.json', '50_settings/templates/DailyTemplate.md',
             '50_settings/templates/TodoRoutine.md', '40_scripts/py_scripts/mdh_db/__main__.py',
             '40_scripts/py_scripts/mdh_db/management_cli.py',
+            '40_scripts/py_scripts/mdh_clipboard.py',
             '40_scripts/py_scripts/mdh_db/requirements.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
             throw "必須ファイルがありません: $relative"
@@ -273,7 +274,7 @@ try {
         }
     }
     catch {
-        Write-Warning "DB・検索・集約の利用にはPython環境の確認が必要です。$($_.Exception.Message)"
+        Write-Warning "DB・検索・集約や書式付きコピーの利用にはPython環境の確認が必要です。$($_.Exception.Message)"
         Write-Warning 'db.python、PATH、製品の requirements.txt を確認してください。mdstart では -SkipDb を使用できます。'
     }
     if (-not (Get-Command code -CommandType Application -ErrorAction SilentlyContinue)) {

@@ -41,11 +41,13 @@ function Get-MdhDbStorePath {
 }
 
 function Get-MdhDbSettings {
-    if (-not $script:MDHRoot -or -not $script:MDH_CONFIG.paths.daily) {
+    param($Context)
+
+    if (-not $Context.Root -or -not $Context.Config.paths.daily) {
         throw 'MDH を読み込んでから DB コマンドを実行してください。'
     }
-    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($script:MDHRoot))
-    $db = $script:MDH_CONFIG.db
+    $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Context.Root))
+    $db = $Context.Config.db
     if ($null -ne $db -and $db -isnot [pscustomobject] -and $db -isnot [System.Collections.IDictionary]) {
         throw 'config.db は JSON オブジェクトで指定してください。'
     }
@@ -58,7 +60,7 @@ function Get-MdhDbSettings {
     [pscustomobject]@{
         Root = $root
         Store = $store
-        Daily = Get-MdhDbAbsolutePath -Value $script:MDH_CONFIG.paths.daily -Root $root
+        Daily = Get-MdhDbAbsolutePath -Value $Context.Config.paths.daily -Root $root
         Python = if ($db.python) { Get-MdhDbAbsolutePath -Value $db.python -Root $root }
     }
 }
@@ -167,10 +169,10 @@ function Resolve-MdhDbPython {
 }
 
 function Invoke-MdhDbCommand {
-    param([string]$Operation, [string[]]$Arguments = @())
+    param([string]$Operation, [string[]]$Arguments = @(), $Context)
 
     try {
-        $settings = Get-MdhDbSettings
+        $settings = Get-MdhDbSettings -Context $Context
     }
     catch {
         return New-MdhDbFailure $Operation 2 'INVALID_CONFIG' $_.Exception.Message
@@ -184,7 +186,13 @@ function Invoke-MdhDbCommand {
 
     $argumentsToSend = @("--store=$($settings.Store)", "--daily-root=$($settings.Daily)")
     try {
-        return Invoke-MdhDbProcess -Python $python -Operation $Operation -Arguments ($argumentsToSend + $Arguments)
+        $response = Invoke-MdhDbProcess -Python $python -Operation $Operation -Arguments ($argumentsToSend + $Arguments)
+        foreach ($diagnostic in $response.diagnostics) {
+            if ($diagnostic.code -in 'DAILY_ROOT_MISMATCH', 'ACTIVE_ROOT_MISMATCH') {
+                $diagnostic.message += " 現在の日報: $($settings.Daily)。DB保存先: $($settings.Store)。別の db.store_dir を指定し、md-db -Rebuild で構築してください。"
+            }
+        }
+        return $response
     }
     catch {
         $code = if ($Operation -eq 'rebuild') { 6 } else { 4 }
@@ -281,20 +289,16 @@ function md-db {
         [string[]]$ConfirmDeletions
     )
 
-    if ($Rebuild) {
-        if ($PSCmdlet.ShouldProcess('MDH データベース', '全件再構築')) {
-            Write-MdhDbResult (Invoke-MdhDbCommand -Operation 'rebuild')
-        }
+    $operation = if ($Rebuild) { 'rebuild' } elseif ($Sync) { 'sync' } else { 'status' }
+    if ($Rebuild -and -not $PSCmdlet.ShouldProcess('MDH データベース', '全件再構築')) { return }
+    if ($Sync -and -not $PSCmdlet.ShouldProcess('MDH データベース', '増分同期')) { return }
+    try { $Context = Get-MdhConfigContext }
+    catch {
+        Write-MdhDbResult (New-MdhDbFailure $operation 2 'INVALID_CONFIG' $_.Exception.Message)
         return
     }
-    if ($Sync) {
-        if ($PSCmdlet.ShouldProcess('MDH データベース', '増分同期')) {
-            $arguments = @(foreach ($path in $ConfirmDeletions) { "--confirm-deletion=$path" })
-            Write-MdhDbResult (Invoke-MdhDbCommand -Operation 'sync' -Arguments $arguments)
-        }
-        return
-    }
-    Write-MdhDbResult (Invoke-MdhDbCommand -Operation 'status')
+    $arguments = @(foreach ($path in $ConfirmDeletions) { "--confirm-deletion=$path" })
+    Write-MdhDbResult (Invoke-MdhDbCommand -Context $Context -Operation $operation -Arguments $arguments)
 }
 
 function ConvertTo-MdhSafeSearchText {
@@ -306,22 +310,10 @@ function ConvertTo-MdhSafeSearchText {
     })
 }
 
-function Test-MdhSearchColor {
-    $Host.UI.SupportsVirtualTerminal -and -not [Console]::IsOutputRedirected -and
-        -not (Test-Path Env:NO_COLOR) -and
-        ($PSVersionTable.PSVersion -lt [version]'7.2' -or $PSStyle.OutputRendering -ne 'PlainText')
-}
-
-function Write-MdhSearchHeader {
-    param([string]$Text, [ConsoleColor]$Color)
-    if (Test-MdhSearchColor) { Write-Host $Text -ForegroundColor $Color }
-    else { Write-Host $Text }
-}
-
 function Format-MdhSearchLine {
-    param([string]$Line, $Matches, [switch]$Highlight)
+    param([string]$Line, $Matches, [hashtable]$Palette)
 
-    if (-not $Highlight) { return ConvertTo-MdhSafeSearchText $Line }
+    if (-not $Palette) { return ConvertTo-MdhSafeSearchText $Line }
     # SQLite positions count Unicode code points while .NET indexes UTF-16.
     $characters = [regex]::Matches($Line, '[\uD800-\uDBFF][\uDC00-\uDFFF]|.')
     $ranges = [Collections.Generic.List[object]]::new()
@@ -357,10 +349,9 @@ function Format-MdhSearchLine {
         else { $merged.Add($range) }
     }
     $cursor = 0
-    $escape = [char]27
     $parts = foreach ($range in $merged) {
         ConvertTo-MdhSafeSearchText $Line.Substring($cursor, $range.Start - $cursor)
-        "$escape[33m$(ConvertTo-MdhSafeSearchText $Line.Substring($range.Start, $range.Stop - $range.Start))$escape[0m"
+        Format-MdhCliText (ConvertTo-MdhSafeSearchText $Line.Substring($range.Start, $range.Stop - $range.Start)) 'highlight' $Palette
         $cursor = $range.Stop
     }
     return ($parts -join '') + (ConvertTo-MdhSafeSearchText $Line.Substring($cursor))
@@ -369,29 +360,81 @@ function Format-MdhSearchLine {
 function Get-MdhSearchDisplayPath {
     param([string]$Path, [string]$Root, [switch]$FullPath)
 
-    if ($FullPath) { return $Path }
-    $relative = [IO.Path]::GetRelativePath($Root, $Path)
-    if ([IO.Path]::IsPathRooted($relative) -or ($relative -split '[/\\]') -contains '..') { return $Path }
-    return $relative
+    if ($FullPath -or -not $Root) { return $Path }
+    return [IO.Path]::GetRelativePath($Root, $Path)
 }
 
 function Write-MdhSearchRows {
-    param($Rows, $Lines, [hashtable]$SnapshotLines, [switch]$Highlight)
+    param($Rows, $Lines, [hashtable]$SnapshotLines, [hashtable]$Palette)
 
-    foreach ($row in $Rows) {
+    foreach ($row in ($Rows | Select-Object -First 5)) {
         $number = [int]$row.Name
         if ($null -ne $SnapshotLines -and $SnapshotLines.ContainsKey($number)) {
-            $text = Format-MdhSearchLine -Line $SnapshotLines[$number] -Matches $row.Group -Highlight:$Highlight
-            Write-Host "  L$number | $text"
+            $text = Format-MdhSearchLine -Line $SnapshotLines[$number] -Matches $row.Group -Palette $Palette
+            Write-Host "  取得時 L$number | $text"
         }
         elseif ($null -ne $Lines -and $number -ge 1 -and $number -le $Lines.Count) {
-            $text = Format-MdhSearchLine -Line $Lines[$number - 1] -Matches $row.Group -Highlight:$Highlight
+            $text = Format-MdhSearchLine -Line $Lines[$number - 1] -Matches $row.Group -Palette $Palette
             Write-Host "  L$number | $text"
         }
         else {
             $text = ConvertTo-MdhSafeSearchText (($row.Group.excerpt | Select-Object -Unique) -join ' / ')
             Write-Host "  索引 L$number | $text"
         }
+    }
+    if ($Rows.Count -gt 5) { Write-Host "  ほか $($Rows.Count - 5) 一致行を省略" }
+}
+
+function Get-MdhSearchLineCount {
+    param($Hits)
+    $count = 0
+    $numbers = [Collections.Generic.HashSet[int]]::new()
+    foreach ($hit in $Hits) {
+        $numbers.Clear()
+        foreach ($match in $hit.matches) { [void]$numbers.Add([int]$match.line) }
+        $count += $numbers.Count
+    }
+    $count
+}
+
+function Get-MdhSearchWindow {
+    param($DailyResult, $QuickResult, [int]$Limit, [switch]$Raw)
+    $sources = [ordered]@{}
+    $remaining = $Limit
+    $total = $returned = $totalLines = 0
+    foreach ($name in 'daily', 'quicknotes') {
+        $result = if ($name -eq 'daily') { $DailyResult } else { $QuickResult }
+        if ($null -eq $result) { continue }
+        $count = $result.hits.Count
+        $take = if ($Limit) { [Math]::Min($count, $remaining) } else { $count }
+        $lines = if ($name -eq 'daily') { Get-MdhSearchLineCount $result.hits } else { $result.matching_lines }
+        $sources[$name] = [pscustomobject]@{
+            total_groups = $count; returned_groups = $take; omitted_groups = $count - $take
+            total_matching_lines = $lines
+        }
+        $total += $count
+        $returned += $take
+        $totalLines += $lines
+        $remaining -= $take
+        if ($Raw -and $take -lt $count) {
+            $result.hits = @($result.hits | Select-Object -First $take)
+            if ($name -eq 'quicknotes') {
+                $result.files_matched = $take
+                $result.matching_lines = Get-MdhSearchLineCount $result.hits
+            }
+        }
+    }
+    [pscustomobject]@{
+        total_groups = $total; returned_groups = $returned; omitted_groups = $total - $returned
+        total_matching_lines = $totalLines; sources = [pscustomobject]$sources
+    }
+}
+
+function Write-MdhSearchWindow {
+    param($Window)
+    Write-Host "総一致 $($Window.total_groups) / 返却 $($Window.returned_groups) / 省略 $($Window.omitted_groups) グループ"
+    if ($Window.sources.quicknotes.omitted_groups) {
+        Write-Host "QuickNotes の一致 $($Window.sources.quicknotes.omitted_groups) 件を省略しました。"
     }
 }
 
@@ -403,53 +446,94 @@ function Get-MdhSearchGroups {
     }
 }
 
-function Write-MdhSearchList {
-    param([string]$Query, $Result, [switch]$FullPath, [switch]$HideQuery, $Groups)
+function Get-MdhDailySearchLocation {
+    param($Hit, [string]$DailyRoot, [string]$DisplayRoot, [switch]$FullPath, [hashtable]$SourceLines)
+    $path = $Hit.path
+    $lines = $null
+    $stale = $Hit.from_last_good_snapshot -or $Hit.status -eq 'STALE'
+    if (-not [IO.Path]::IsPathRooted($path) -and ($path -split '[/\\]') -notcontains '..') {
+        $absolute = Get-MdhDbAbsolutePath -Value $path -Root $DailyRoot
+        $path = Get-MdhSearchDisplayPath -Path $absolute -Root $DisplayRoot -FullPath:$FullPath
+        if (-not $stale) {
+            $key = "$absolute|$($Hit.snapshot_hash)"
+            if (-not $SourceLines.ContainsKey($key)) {
+                $SourceLines[$key] = $null
+                try {
+                    $source = Read-MdhTextFile -Path $absolute
+                    if ($source.Hash -eq $Hit.snapshot_hash) {
+                        $SourceLines[$key] = $source.Content -split '\r\n|\r|\n'
+                    }
+                }
+                catch {
+                    # Indexed positions remain available if the source cannot be read.
+                }
+            }
+            $lines = $SourceLines[$key]
+        }
+    }
+    [pscustomobject]@{ Path = $path; Lines = $lines; Stale = $stale }
+}
 
-    $root = [IO.Path]::GetFullPath($script:MDHRoot)
-    $dailyRoot = Get-MdhDbAbsolutePath -Value $script:MDH_CONFIG.paths.daily -Root $root
+function Write-MdhRelatedSearchList {
+    param($Related, $Context, [string]$DisplayRoot, [switch]$FullPath)
+    $dailyRoot = Get-MdhDbAbsolutePath -Value $Context.Config.paths.daily -Root $Context.Root
+    $palette = Get-MdhCliPalette
     $sourceLines = @{}
-    $highlight = Test-MdhSearchColor
+    $take = [Math]::Min(10, $Related.total_groups)
+    Write-Host ''
+    Write-Host (Format-MdhCliText 'RELATED' 'group' $palette)
+    Write-Host "$($Related.total_groups) Topic / 表示 $take / 省略 $($Related.total_groups - $take)"
+    if (-not $Related.active_concepts.Count) { Write-Host '検索語に一致する登録Conceptはありませんでした。' }
+    foreach ($hit in ($Related.hits | Select-Object -First $take)) {
+        $reason = $hit.reasons[0]
+        $detail = "タイトル：$($reason.title_terms -join '、')"
+        if ($reason.body_terms.Count) { $detail += " / 本文：$($reason.body_terms -join '、')" }
+        $more = if ($hit.reasons.Count -gt 1) { " ほか$($hit.reasons.Count - 1)件" } else { '' }
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText "$($hit.day) | $($hit.title)") 'item' $palette)
+        Write-Host (ConvertTo-MdhSafeSearchText "関連：$($reason.concept)（${detail}）$more")
+        $location = Get-MdhDailySearchLocation -Hit $hit -DailyRoot $dailyRoot -DisplayRoot $DisplayRoot -FullPath:$FullPath -SourceLines $sourceLines
+        $path = $location.Path
+        $line = $hit.start_line
+        if ($hit.status -eq 'CURRENT' -and $line -gt 0 -and $line -le $location.Lines.Count) {
+            $path = "${path}:$line"
+        }
+        elseif ($line) {
+            $state = if ($location.Stale) { 'STALE' } else { '原文未確認' }
+            $path += " (索引 L$line / $state)"
+        }
+        else { $path += ' (開始行不明)' }
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $path) 'link' $palette)
+    }
+}
+
+function Write-MdhSearchList {
+    param([string]$Query, $Result, [switch]$FullPath, [switch]$HideQuery, $Groups, $Context, [string]$DisplayRoot, [int]$Take = 20)
+
+    $root = [IO.Path]::GetFullPath($Context.Root)
+    $dailyRoot = Get-MdhDbAbsolutePath -Value $Context.Config.paths.daily -Root $root
+    $sourceLines = @{}
+    $palette = Get-MdhCliPalette
     $hits = @($Result.hits)
-    $topics = @($hits | Where-Object kind -eq 'topic').Count
-    if ($null -eq $Groups) { $Groups = @(Get-MdhSearchGroups $hits) }
+    if ($null -eq $Groups) { $Groups = @(Get-MdhSearchGroups ($hits | Select-Object -First $Take)) }
+    $topics = @($Groups.Hit | Where-Object kind -eq 'topic').Count
     $count = 0
-    foreach ($group in $groups) { $count += $group.Rows.Count }
-    if (-not $HideQuery) { Write-MdhSearchHeader "検索結果: $(ConvertTo-MdhSafeSearchText $Query)" Cyan }
-    Write-MdhSearchHeader '===== DAILY =====' Cyan
-    $groupLabel = if ($hits.Count -eq $topics) { "$topics Topics" } else { "$($hits.Count) Groups ($topics Topics)" }
-    Write-Host "$groupLabel / $count matching lines"
+    foreach ($group in $groups) { $count += [Math]::Min(5, $group.Rows.Count) }
+    if (-not $HideQuery) { Write-Host (Format-MdhCliText "mdsearch | $(ConvertTo-MdhSafeSearchText $Query)" 'heading' $palette) }
+    Write-Host (Format-MdhCliText 'DAILY' 'group' $palette)
+    $groupLabel = if ($Groups.Count -eq $topics) { "$topics Topic" } else { "$($Groups.Count) グループ ($topics Topic)" }
+    Write-Host "$groupLabel / $count 一致行"
 
     foreach ($group in $groups) {
         $hit = $group.Hit
-        $path = $hit.path
+        $location = Get-MdhDailySearchLocation -Hit $hit -DailyRoot $dailyRoot -DisplayRoot $DisplayRoot -FullPath:$FullPath -SourceLines $sourceLines
+        $path = $location.Path
         $snapshotNote = $null
-        $lines = $null
-        $stale = $hit.from_last_good_snapshot -or $hit.status -eq 'STALE'
-        if ($stale) {
+        $lines = $location.Lines
+        if ($location.Stale) {
             $snapshotNote = '  ⚠ STALE・最後の正常スナップショット上の位置です。現在のファイル位置と一致する保証はありません。'
         }
-        if (-not [IO.Path]::IsPathRooted($hit.path) -and ($hit.path -split '[/\\]') -notcontains '..') {
-            $absolute = Get-MdhDbAbsolutePath -Value $hit.path -Root $dailyRoot
-            $path = Get-MdhSearchDisplayPath -Path $absolute -Root $root -FullPath:$FullPath
-            if (-not $stale) {
-                $key = "$absolute|$($hit.snapshot_hash)"
-                if (-not $sourceLines.ContainsKey($key)) {
-                    $sourceLines[$key] = $null
-                    try {
-                        $source = Read-MdhTextFile -Path $absolute
-                        if ($source.Hash -eq $hit.snapshot_hash) {
-                            $sourceLines[$key] = $source.Content -split '\r\n|\r|\n'
-                        }
-                    }
-                    catch {
-                        # A missing or unreadable source still has indexed excerpts.
-                    }
-                }
-                $lines = $sourceLines[$key]
-            }
-        }
-        if (-not $snapshotNote -and ($null -eq $lines -or
+        $line = if ($group.Rows.Count) { [int]$group.Rows[0].Name } else { $hit.start_line }
+        if (-not $snapshotNote -and ($null -eq $lines -or $line -lt 1 -or $line -gt $lines.Count -or
             @($group.Rows | Where-Object { [int]$_.Name -lt 1 -or [int]$_.Name -gt $lines.Count }).Count)) {
             $snapshotNote = '  ⚠ 現在の原文位置を確認できません。行番号は索引作成時の位置です。'
         }
@@ -463,13 +547,18 @@ function Write-MdhSearchList {
         elseif ($hit.title) { $hit.title }
         else { $kind }
         Write-Host ''
-        Write-MdhSearchHeader "$(ConvertTo-MdhSafeSearchText $hit.day) | $(ConvertTo-MdhSafeSearchText $title)" Cyan
-        Write-Host (ConvertTo-MdhSafeSearchText $path)
-        Write-MdhSearchRows -Rows $group.Rows -Lines $lines -Highlight:$highlight
-        if ($snapshotNote) { Write-Host $snapshotNote }
+        Write-Host (Format-MdhCliText "$(ConvertTo-MdhSafeSearchText $hit.day) | $(ConvertTo-MdhSafeSearchText $title)" 'item' $palette)
+        if (-not $snapshotNote -and $line -gt 0) { $path = "${path}:$line" }
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $path) 'link' $palette)
+        if (-not $group.Rows.Count) {
+            if ($line -and $snapshotNote) { Write-Host "  索引 L$line" }
+            elseif (-not $line) { Write-Host '  グループ開始行を確認できません。' }
+        }
+        Write-MdhSearchRows -Rows $group.Rows -Lines $lines -Palette $palette
+        if ($snapshotNote) { Write-Host (Format-MdhCliText $snapshotNote 'muted' $palette) }
     }
 
-    if ($count -eq 0) { Write-Host '一致する日報はありませんでした。' }
+    if ($hits.Count -eq 0) { Write-Host '一致する日報はありませんでした。' }
     if (-not $Result.incomplete) { return }
     $excluded = foreach ($property in $Result.excluded.PSObject.Properties) {
         '{0}={1}' -f $property.Name, $property.Value
@@ -477,23 +566,23 @@ function Write-MdhSearchList {
     $lastSuccess = if ($Result.last_full_success) { $Result.last_full_success } else { '未記録' }
     $coverage = '完全性: 不完全の可能性あり | 除外 {0} | 日付不明INVALID {1} | 最終完全成功 {2}' -f
         ($excluded -join ', '), $Result.undated_invalid, $lastSuccess
-    Write-Host (ConvertTo-MdhSafeSearchText $coverage)
+    Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $coverage) 'muted' $palette)
 }
 
 function Invoke-MdhQuickNotesSearch {
-    param([string]$Query)
+    param([string]$Query, $Context)
 
     try {
-        if (-not $script:MDHRoot -or -not $script:MDH_CONFIG.paths.quicknotes) {
+        if (-not $Context.Root -or -not $Context.Config.paths.quicknotes) {
             throw 'MDH の QuickNotes 保存先が初期化されていません。'
         }
-        $root = Get-MdhDbAbsolutePath -Value $script:MDH_CONFIG.paths.quicknotes -Root $script:MDHRoot
-        $pythonPath = $script:MDH_CONFIG.db.python
+        $root = Get-MdhDbAbsolutePath -Value $Context.Config.paths.quicknotes -Root $Context.Root
+        $pythonPath = $Context.Config.db.python
         if ($null -ne $pythonPath -and $pythonPath -isnot [string]) {
             throw 'config.db.python は文字列で指定してください。'
         }
-        $settings = @{ Root = $script:MDHRoot; Python = if ($pythonPath) {
-            Get-MdhDbAbsolutePath -Value $pythonPath -Root $script:MDHRoot
+        $settings = @{ Root = $Context.Root; Python = if ($pythonPath) {
+            Get-MdhDbAbsolutePath -Value $pythonPath -Root $Context.Root
         } }
     }
     catch { return New-MdhDbFailure 'quicknotes' 2 'INVALID_CONFIG' $_.Exception.Message }
@@ -506,51 +595,62 @@ function Invoke-MdhQuickNotesSearch {
 }
 
 function Write-MdhQuickNotesSearchList {
-    param($Result, [switch]$FullPath)
+    param($Result, [switch]$FullPath, $Context, [string]$DisplayRoot, [int]$Take = 20)
 
-    $root = [IO.Path]::GetFullPath($script:MDHRoot)
-    $quicknotesRoot = Get-MdhDbAbsolutePath -Value $script:MDH_CONFIG.paths.quicknotes -Root $root
-    $highlight = Test-MdhSearchColor
-    Write-Host "$($Result.files_matched) Files / $($Result.matching_lines) matching lines"
-    foreach ($group in (Get-MdhSearchGroups $Result.hits)) {
+    $root = [IO.Path]::GetFullPath($Context.Root)
+    $quicknotesRoot = Get-MdhDbAbsolutePath -Value $Context.Config.paths.quicknotes -Root $root
+    $palette = Get-MdhCliPalette
+    Write-Host "$($Result.files_matched) ファイル / $($Result.matching_lines) 一致行"
+    foreach ($group in (Get-MdhSearchGroups ($Result.hits | Select-Object -First $Take))) {
         $hit = $group.Hit
         $absolute = Get-MdhDbAbsolutePath -Value $hit.path -Root $quicknotesRoot
-        $path = Get-MdhSearchDisplayPath -Path $absolute -Root $root -FullPath:$FullPath
+        $path = Get-MdhSearchDisplayPath -Path $absolute -Root $DisplayRoot -FullPath:$FullPath
         $snapshot = @{}
         foreach ($line in $hit.lines) { $snapshot[[int]$line.line] = [string]$line.text }
         Write-Host ''
-        Write-MdhSearchHeader (ConvertTo-MdhSafeSearchText $hit.title) Magenta
-        Write-Host (ConvertTo-MdhSafeSearchText $path)
-        Write-MdhSearchRows -Rows $group.Rows -SnapshotLines $snapshot -Highlight:$highlight
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $hit.title) 'item' $palette)
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $path) 'link' $palette)
+        Write-MdhSearchRows -Rows $group.Rows -SnapshotLines $snapshot -Palette $palette
     }
     foreach ($diagnostic in $Result.diagnostics) {
         $detail = '{0} | {1} | {2}' -f $diagnostic.code, $diagnostic.path, $diagnostic.message
-        Write-Host (ConvertTo-MdhSafeSearchText $detail)
+        Write-Host (Format-MdhCliText (ConvertTo-MdhSafeSearchText $detail) 'muted' $palette)
     }
 }
 
 function Write-MdhSearchDebug {
     param($Response)
 
-    Write-MdhSearchHeader '検索の詳細' Cyan
+    Write-Host '検索の詳細'
     foreach ($line in (($Response | ConvertTo-Json -Depth 100) -split '\r?\n')) {
         Write-Host (ConvertTo-MdhSafeSearchText $line)
     }
 }
 
-function Invoke-MdhExtendedSearch {
-    param($Options, [string[]]$Arguments)
-
-    $scope = $Options.Scope
-    $query = $Options.Query
-    $response = [pscustomobject]@{
-        search_contract_version = 1; scope = $scope; query = $query; status = 'error'
-        exit_code = 2; sources = [pscustomobject]@{}; diagnostics = @()
+function Get-MdhSearchRequestError {
+    param($Options)
+    if (([string]$Options.Query).Contains([char]0)) { '検索語に NUL は使用できません。' }
+    elseif ($Options.Related -and ([string]$Options.Query -match '^[\s\x1c-\x1f]*$')) {
+        '-Related には空白以外の検索語を指定してください。'
     }
-    $errorMessage = if ($query.Contains([char]0)) { '検索語に NUL は使用できません。' }
-    elseif ($scope -eq 'QuickNotes' -and
-        ($Options.ContainsKey('From') -or $Options.ContainsKey('To') -or $Options.ContainsKey('IncludeStale'))) {
-        'QuickNotes では -From、-To、-IncludeStale を指定できません。'
+    elseif ($Options.Related -and $Options.Scope -eq 'QuickNotes') {
+        'QuickNotes では -Related を指定できません。'
+    }
+    elseif (-not $Options.ContainsKey('Query') -and -not ($Options.ContainsKey('Type') -or
+        $Options.ContainsKey('Concept') -or $Options.ContainsKey('From') -or $Options.ContainsKey('To'))) {
+        '検索語、分類条件、日付条件のいずれかを指定してください。'
+    }
+    elseif ($Options.ContainsKey('Limit') -and $Options.Limit -lt 0) { '-Limit は 0 以上を指定してください。' }
+    elseif ($Options.ContainsKey('Type') -and ($Options.Type -match '^[\s\x1c-\x1f]*$' -or $Options.Type.Contains([char]0))) {
+        '-Type には空白のみの値や NUL を指定できません。'
+    }
+    elseif ($Options.ContainsKey('Concept') -and ($Options.Concept -match '^[\s\x1c-\x1f]*$' -or $Options.Concept.Contains([char]0))) {
+        '-Concept には空白のみの値や NUL を指定できません。'
+    }
+    elseif ($Options.Scope -eq 'QuickNotes' -and
+        ($Options.ContainsKey('From') -or $Options.ContainsKey('To') -or $Options.ContainsKey('IncludeStale') -or
+         $Options.ContainsKey('Type') -or $Options.ContainsKey('Concept'))) {
+        'QuickNotes では -From、-To、-IncludeStale、-Type、-Concept を指定できません。'
     }
     else {
         foreach ($bound in 'From', 'To') {
@@ -568,12 +668,45 @@ function Invoke-MdhExtendedSearch {
         }
     }
 
+}
+
+function Invoke-MdhExtendedSearch {
+    param($Options, [string[]]$Arguments, [string]$DisplayRoot, [int]$DisplayLimit)
+
+    $scope = $Options.Scope
+    $query = [string]$Options.Query
+    $excludeNotes = $scope -eq 'All' -and ($Options.ContainsKey('Type') -or $Options.ContainsKey('Concept') -or
+        ($query -match '^[\s\x1c-\x1f]*$' -and ($Options.ContainsKey('From') -or $Options.ContainsKey('To'))))
+    $response = [pscustomobject]@{
+        search_contract_version = 1; scope = $scope; query = $query; status = 'error'
+        exit_code = 2; sources = [pscustomobject]@{}; diagnostics = @()
+    }
+    $errorMessage = Get-MdhSearchRequestError $Options
+
     if ($errorMessage) {
         $response.diagnostics = @([pscustomobject]@{ code = 'INVALID_ARGUMENT'; message = $errorMessage -join ' ' })
     }
     else {
-        $daily = if ($scope -eq 'All') { Invoke-MdhDbCommand -Operation 'search' -Arguments $Arguments }
-        $quicknotes = Invoke-MdhQuickNotesSearch -Query $query
+        $configError = $null
+        try {
+            $Context = Get-MdhConfigContext
+        }
+        catch {
+            $configError = $_.Exception.Message
+        }
+        $daily = if ($scope -eq 'All') {
+            if ($configError) { New-MdhDbFailure 'search' 2 'INVALID_CONFIG' $configError }
+            else {
+                Invoke-MdhDbCommand -Context $Context -Operation 'search' -Arguments (
+                    $Arguments + @(Get-MdhSearchConceptArguments $Options $Context))
+            }
+        }
+        $invalidRelatedConfig = $Options.Related -and $daily.exit_code -eq 2 -and
+            $daily.diagnostics[0].code -in 'INVALID_CONFIG', 'INVALID_CONCEPT_CONFIG', 'UNKNOWN_CONCEPT'
+        $quicknotes = if (-not $excludeNotes -and -not $invalidRelatedConfig) {
+            if ($configError) { New-MdhDbFailure 'search' 2 'INVALID_CONFIG' $configError }
+            else { Invoke-MdhQuickNotesSearch -Context $Context -Query $query }
+        }
         $quickStatus = if ($quicknotes.exit_code -eq 0) { 'success' } else { 'error' }
         $sources = [ordered]@{}
         if ($scope -eq 'All') {
@@ -583,42 +716,68 @@ function Invoke-MdhExtendedSearch {
                 filters = [pscustomobject]@{ from = $Options.From; to = $Options.To; include_stale = [bool]$Options.IncludeStale }
             }
         }
-        $sources.quicknotes = [pscustomobject]@{
-            status = $quickStatus; exit_code = $quicknotes.exit_code
-            result = $quicknotes.result; diagnostics = $quicknotes.diagnostics
+        if ($excludeNotes) {
+            $response | Add-Member -NotePropertyName excluded_sources -NotePropertyValue @(
+                [pscustomobject]@{ source = 'quicknotes'; reason = 'UNSUPPORTED_CONDITIONS' })
+        }
+        elseif (-not $invalidRelatedConfig) {
+            $sources.quicknotes = [pscustomobject]@{
+                status = $quickStatus; exit_code = $quicknotes.exit_code
+                result = $quicknotes.result; diagnostics = $quicknotes.diagnostics
+            }
         }
         $response.sources = [pscustomobject]$sources
         $successes = @($sources.Values | Where-Object status -eq 'success').Count
         if ($successes -eq $sources.Count) { $response.status = 'success'; $response.exit_code = 0 }
         elseif ($successes) { $response.status = 'partial'; $response.exit_code = 1 }
+        elseif ($invalidRelatedConfig -or ($excludeNotes -and $daily.exit_code -eq 2 -and
+            $daily.diagnostics[0].code -in 'UNKNOWN_CONCEPT', 'INVALID_CONCEPT_CONFIG')) {
+            $response.exit_code = 2
+            $response.diagnostics = $daily.diagnostics
+        }
         else { $response.exit_code = 4 }
 
-        if (-not $Options.Raw) {
-            Write-MdhSearchHeader "検索結果: $(ConvertTo-MdhSafeSearchText $query)" Cyan
+        $window = if ($Options.Raw -and $Options.ContainsKey('Limit')) {
+            Get-MdhSearchWindow -DailyResult $daily.result -QuickResult $quicknotes.result -Limit $Options.Limit -Raw
+        }
+        elseif (-not $Options.Raw) {
+            Get-MdhSearchWindow -DailyResult $daily.result -QuickResult $quicknotes.result -Limit $DisplayLimit
+        }
+        if ($Options.Raw -and $window) {
+            $response | Add-Member -NotePropertyName search_window -NotePropertyValue $window
+        }
+        if (-not $Options.Raw -and -not $invalidRelatedConfig) {
+            $palette = Get-MdhCliPalette
+            Write-Host (Format-MdhCliText "mdsearch | $(ConvertTo-MdhSafeSearchText $query)" 'heading' $palette)
+            if ($successes) { Write-MdhSearchWindow $window }
             if ($scope -eq 'All') {
-                $groups = @(Get-MdhSearchGroups $daily.result.hits)
-                $lines = [int]$quicknotes.result.matching_lines
-                foreach ($group in $groups) { $lines += $group.Rows.Count }
-                $count = $groups.Count + [int]$quicknotes.result.files_matched
+                $lines = $window.total_matching_lines
+                $count = $window.total_groups
                 $totals = if ($response.status -eq 'success') { '' } else { '（成功した検索元のみ）' }
-                if ($successes) { Write-Host "$count Groups / $lines matching lines$totals" }
+                if ($successes) { Write-Host "$count グループ / $lines 一致行$totals" }
                 Write-Host ''
                 if ($dailyStatus -eq 'success') {
-                    Write-MdhSearchList -Query $query -Result $daily.result -FullPath:$Options.FullPath -HideQuery -Groups $groups
+                    Write-MdhSearchList -Context $Context -Query $query -Result $daily.result -FullPath:$Options.FullPath -HideQuery -DisplayRoot $DisplayRoot -Take $window.sources.daily.returned_groups
                 }
                 else {
-                    Write-MdhSearchHeader '===== DAILY =====' Cyan
+                    Write-Host (Format-MdhCliText 'DAILY' 'group' $palette)
                     Write-Host "検索失敗: $(ConvertTo-MdhSafeSearchText ($daily.diagnostics.message -join ' '))"
                 }
                 Write-Host ''
             }
-            Write-MdhSearchHeader '===== QUICKNOTES =====' Magenta
-            if ($scope -eq 'All' -and ($Options.From -or $Options.To)) { Write-Host 'QuickNotesには日付制限を適用しません。' }
-            if ($quickStatus -eq 'success') {
-                Write-MdhQuickNotesSearchList -Result $quicknotes.result -FullPath:$Options.FullPath
+            Write-Host (Format-MdhCliText 'QUICKNOTES' 'group' $palette)
+            if (-not $excludeNotes -and $scope -eq 'All' -and ($Options.From -or $Options.To)) {
+                Write-Host 'QuickNotesには日付制限を適用しません。'
+            }
+            if ($excludeNotes) { Write-Host 'QuickNotes は指定条件に対応しないため検索対象外です。' }
+            elseif ($quickStatus -eq 'success') {
+                Write-MdhQuickNotesSearchList -Context $Context -Result $quicknotes.result -FullPath:$Options.FullPath -DisplayRoot $DisplayRoot -Take $window.sources.quicknotes.returned_groups
             }
             else {
                 Write-Host "検索失敗: $(ConvertTo-MdhSafeSearchText ($quicknotes.diagnostics.message -join ' '))"
+            }
+            if ($daily.result.related) {
+                Write-MdhRelatedSearchList -Related $daily.result.related -Context $Context -FullPath:$Options.FullPath -DisplayRoot $DisplayRoot
             }
             if ($response.status -eq 'partial') { Write-Host '検索状態: 部分失敗。成功した検索元の結果を表示しています。' }
         }
@@ -638,13 +797,35 @@ function Invoke-MdhExtendedSearch {
     }
 }
 
+function Get-MdhSearchConceptArguments {
+    param($Options, $Context)
+    if ($Options.ContainsKey('Concept')) {
+        "--concept=$($Options.Concept)"
+    }
+    if ($Options.Related) { '--related' }
+    if ($Options.Related -or $Options.ContainsKey('Concept')) {
+        "--config=$($Context.ConfigPath)"
+        "--expected-config-hash=$($Context.ConfigHash)"
+    }
+}
+
 <#
 .SYNOPSIS
-索引から日報を検索します。
+日報・QuickNotes を検索します。
 .DESCRIPTION
 検索語の部分一致を表示します。空白区切りの複数語は AND です。
 .PARAMETER Query
-検索語を指定します。
+検索語を指定します。Type、Concept、From、To のいずれかがあれば省略できます。
+.PARAMETER Type
+日報の Topic を単一の Type で絞ります。
+.PARAMETER Concept
+日報の Topic を登録済みの単一 Concept で絞ります。
+.PARAMETER Related
+検索語と登録Conceptを使って、関連する日報Topicを直接一致の後に表示します。
+Daily、Allで指定できます。通常は関連候補10件、Rawでは全件を返します。
+.PARAMETER Limit
+グループの上限です。0 は全件。既定は通常表示で 20、Raw で全件です。
+通常表示は各グループの先頭 5 一致行を表示します。
 .PARAMETER From
 検索開始日を yyyy-MM-dd で指定します。当日を含みます。
 .PARAMETER To
@@ -654,7 +835,7 @@ STALE の最後の正常スナップショットも検索します。
 .PARAMETER List
 通常と同じ検索結果一覧を表示します。
 .PARAMETER FullPath
-一覧のファイルパスを絶対パスで表示します。
+一覧のファイルパスを絶対パスで表示します（既定）。明示的な -FullPath:$false は従来の相対表示を使います。
 .PARAMETER Raw
 一覧表示を省略し、構造化応答を返します。
 .PARAMETER DebugInfo
@@ -663,41 +844,80 @@ JSON 応答の詳細を情報ストリームに表示します。
 検索元として Daily、QuickNotes、All を指定します。既定は Daily です。
 .EXAMPLE
 mdsearch '図書 CSV' -Raw
+.EXAMPLE
+mdsearch -Concept DB技術 -From 2026-12-01 -Limit 10
+.EXAMPLE
+mdsearch 'SQLite' -Scope All -Related
 .NOTES
 索引の位置は現在の原文と異なる場合があります。
 #>
 function mdsearch {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory, Position = 0)]
+        [Parameter(Position = 0)]
         [AllowEmptyString()]
         [string]$Query,
 
         [string]$From,
+        [Alias('T')]
         [string]$To,
         [switch]$IncludeStale,
+        [Alias('L', 'Li')]
         [switch]$List,
-        [switch]$FullPath,
+        [switch]$FullPath = $true,
+        [Alias('R')]
         [switch]$Raw,
         [switch]$DebugInfo,
         [ValidateSet('Daily', 'QuickNotes', 'All')]
-        [string]$Scope = 'Daily'
+        [string]$Scope = 'Daily',
+        [string]$Type,
+        [string]$Concept,
+        [int]$Limit,
+        [switch]$Related
     )
 
+    $location = Get-Location
+    $displayRoot = if ($location.Provider.Name -eq 'FileSystem') { $location.ProviderPath }
+    $displayLimit = if ($PSBoundParameters.ContainsKey('Limit')) { $Limit } else { 20 }
+    $options = @{} + $PSBoundParameters
+    $options.FullPath = $FullPath
+    $options.Scope = switch ($Scope) { 'All' { 'All' } 'QuickNotes' { 'QuickNotes' } default { 'Daily' } }
     $arguments = @("--query=$Query")
+    if ($PSBoundParameters.ContainsKey('Type')) { $arguments += "--type=$Type" }
     if ($PSBoundParameters.ContainsKey('From')) { $arguments += "--from=$From" }
     if ($PSBoundParameters.ContainsKey('To')) { $arguments += "--to=$To" }
     if ($IncludeStale) { $arguments += '--include-stale' }
     if ($Scope -ne 'Daily') {
-        # Validation is case-insensitive, but the response uses canonical scope names.
-        $options = @{} + $PSBoundParameters
-        $options.Scope = if ($Scope -eq 'All') { 'All' } else { 'QuickNotes' }
-        Invoke-MdhExtendedSearch -Options $options -Arguments $arguments
+        Invoke-MdhExtendedSearch -Options $options -Arguments $arguments -DisplayRoot $displayRoot -DisplayLimit $displayLimit
         return
     }
-    $response = Invoke-MdhDbCommand -Operation 'search' -Arguments $arguments
-    if (-not $Raw -and $response.exit_code -eq 0) {
-        Write-MdhSearchList -Query $Query -Result $response.result -FullPath:$FullPath
+    $requestError = Get-MdhSearchRequestError $options
+    if ($requestError) {
+        $response = New-MdhDbFailure 'search' 2 'INVALID_ARGUMENT' ($requestError -join ' ')
+    }
+    else {
+        try {
+            $Context = Get-MdhConfigContext
+            $response = Invoke-MdhDbCommand -Context $Context -Operation 'search' -Arguments (
+                $arguments + @(Get-MdhSearchConceptArguments $options $Context))
+        }
+        catch {
+            $response = New-MdhDbFailure 'search' 2 'INVALID_CONFIG' $_.Exception.Message
+        }
+    }
+    if ($response.exit_code -eq 0) {
+        if (-not $Raw) {
+            $window = Get-MdhSearchWindow -DailyResult $response.result -Limit $displayLimit
+            Write-MdhSearchList -Context $Context -Query $Query -Result $response.result -FullPath:$FullPath -DisplayRoot $displayRoot -Take $window.returned_groups
+            Write-MdhSearchWindow $window
+            if ($response.result.related) {
+                Write-MdhRelatedSearchList -Related $response.result.related -Context $Context -FullPath:$FullPath -DisplayRoot $displayRoot
+            }
+        }
+        elseif ($PSBoundParameters.ContainsKey('Limit')) {
+            $window = Get-MdhSearchWindow -DailyResult $response.result -Limit $Limit -Raw
+            $response | Add-Member -NotePropertyName search_window -NotePropertyValue $window
+        }
     }
     if ($DebugInfo) {
         Write-MdhSearchDebug $response

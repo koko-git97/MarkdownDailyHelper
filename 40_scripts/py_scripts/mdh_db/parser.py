@@ -1,7 +1,7 @@
 """Parse Daily Markdown bytes without modifying the source."""
 
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 import re
 
@@ -80,6 +80,8 @@ class Daily:
     managed: tuple[Span, ...]
     headings: tuple[Heading, ...]
     root_paragraphs: tuple[Span, ...]
+    appointments: Span | None = None
+    references: dict = field(default_factory=dict, compare=False)
 
 
 EOL = re.compile(r"\r\n|\r|\n")
@@ -145,7 +147,7 @@ def _token_span(source: Source, token: Token, base: int) -> Span:
     return source.lines(base + first, base + stop)
 
 
-def _managed_regions(source: Source, tokens: list[Token], base: int) -> tuple[Span, ...]:
+def _managed_regions(source: Source, tokens: list[Token], base: int) -> dict[str, Span]:
     starts: dict[str, Span] = {}
     closed: dict[str, Span] = {}
     for token in tokens:
@@ -168,7 +170,7 @@ def _managed_regions(source: Source, tokens: list[Token], base: int) -> tuple[Sp
     ordered = tuple(sorted(closed.values(), key=lambda span: span.start))
     if len(ordered) == 2 and ordered[0].end > ordered[1].start:
         raise ParseError("MANAGED_REGIONS_OVERLAP", ordered[1])
-    return ordered
+    return closed
 
 
 def _root_headings(source: Source, tokens: list[Token], base: int, managed: tuple[Span, ...]) -> tuple[Heading, ...]:
@@ -305,8 +307,10 @@ def parse_daily(raw: bytes) -> Daily:
         lines.pop()
     base = _front_matter_end(source, lines)
     front_matter = source.lines(0, base) if base else None
-    tokens = MarkdownIt("commonmark").parse(source.text[source.line_starts[base]:])
-    managed = _managed_regions(source, tokens, base)
+    env = {}
+    tokens = MarkdownIt("commonmark").parse(source.text[source.line_starts[base]:], env)
+    regions = _managed_regions(source, tokens, base)
+    managed = tuple(sorted(regions.values(), key=lambda span: span.start))
     headings = _root_headings(source, tokens, base, managed)
     worklogs = tuple(h for h in headings if h.level <= 2 and WORKLOG.fullmatch(h.title))
     if len(worklogs) != 1:
@@ -367,4 +371,5 @@ def parse_daily(raw: bytes) -> Daily:
                             if token.type == "paragraph_open" and token.level == 0)
     return Daily(source, front_matter, worklog, _bounded_body(worklog, end),
                  preamble, tuple(topics), tuple(sorted(completions, key=lambda row: row.span.start)),
-                 managed, headings, root_paragraphs)
+                 managed, headings, root_paragraphs, regions.get("APPOINTMENTS"),
+                  env.get("references", {}))

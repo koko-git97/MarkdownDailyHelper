@@ -1,4 +1,5 @@
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -97,6 +98,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.command("search", "--query=該当なし")["result"]["hits"], [])
         self.assertEqual(db.read_bytes(), before)
         self.assertEqual(path.read_bytes(), RAW)
+
+    def test_related_validates_snapshot_and_keeps_error_contract(self):
+        self.write(22)
+        self.command("rebuild")
+        config = self.base / "config.json"
+        config.write_text('{"categories": {"未分類": {"concepts": {}}}}', encoding="utf-8")
+        snapshot = (f"--config={config}", f"--expected-config-hash={sha256(config.read_bytes()).hexdigest()}")
+        options = ("--query=図書A", "--related", *snapshot)
+        empty = self.command("search", *options)["result"]
+        self.assertEqual(empty.pop("related"), {
+            "total_groups": 0, "returned_groups": 0, "omitted_groups": 0, "hits": [], "active_concepts": [],
+        })
+        self.assertEqual(empty, self.command("search", "--query=図書A")["result"])
+        other = self.base / "other Daily"
+        other.mkdir()
+        failure = self.command("search", *options, f"--daily-root={other}", expected=4)
+        self.assertEqual(failure["diagnostics"][0]["code"], "DAILY_ROOT_MISMATCH")
+        self.assertIsNone(failure["result"])
+        (self.store / "active").write_bytes(b"broken")
+        failure = self.command("search", *options, expected=4)
+        self.assertEqual(failure["diagnostics"][0]["code"], "ACTIVE_DATABASE_ERROR")
+        self.assertIsNone(failure["result"])
+        config.write_bytes(config.read_bytes() + b"\n")
+        failure = self.command("search", *options, expected=2)
+        self.assertEqual(failure["diagnostics"][0]["code"], "INVALID_CONCEPT_CONFIG")
+        self.assertIsNone(failure["result"])
 
     def test_first_rebuild_rechecks_store_before_publishing(self):
         self.write(22)

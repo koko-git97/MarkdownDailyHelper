@@ -49,9 +49,29 @@ def _arguments(argv):
             command.add_argument("--from", dest="after", type=_date)
             command.add_argument("--to", dest="before", type=_date)
             command.add_argument("--include-stale", action="store_true")
+            command.add_argument("--type", dest="type_filter")
+            command.add_argument("--concept")
+            command.add_argument("--related", action="store_true")
+            command.add_argument("--config", type=_absolute)
+            command.add_argument("--expected-config-hash")
     args = parser.parse_args(argv)
-    if args.operation == "search" and args.after and args.before and args.after > args.before:
-        raise ValueError("Search start date must not be after its end date")
+    if args.operation == "search":
+        if args.after and args.before and args.after > args.before:
+            raise ValueError("Search start date must not be after its end date")
+        for label, value in (("Type", args.type_filter), ("Concept", args.concept)):
+            if value is not None and (not value.strip() or "\0" in value):
+                raise ValueError(f"{label} must be nonblank and cannot contain NUL")
+        if args.related and (not args.query.split() or "\0" in args.query):
+            raise ValueError("Related requires a nonblank search query without NUL")
+        if args.concept is not None or args.related:
+            from .aggregate_cli import _config_hash
+            if args.config is None or args.expected_config_hash is None:
+                feature = "Concept" if args.concept is not None else "Related"
+                raise ValueError(f"{feature} requires the configuration snapshot")
+            try:
+                args.expected_config_hash = _config_hash(args.expected_config_hash)
+            except argparse.ArgumentTypeError as error:
+                raise ValueError(str(error)) from error
     return args
 
 
@@ -102,10 +122,34 @@ def _execute(args):
                 return 4, result, [_diagnostic("DAILY_ROOT_MISMATCH", error)]
             return 0, result, []
         if operation == "search":
+            concept = None
+            concepts = ()
+            if args.concept is not None or args.related:
+                from .aggregate import decode_config, normalize, read_concepts
+                from .aggregate_cli import _config_snapshot
+
+                try:
+                    snapshot = _config_snapshot(args.config, args.expected_config_hash)
+                    concepts = read_concepts(decode_config(snapshot.decode("utf-8-sig")))
+                except (OSError, ValueError) as error:
+                    return 2, None, [_diagnostic("INVALID_CONCEPT_CONFIG", error)]
+                if args.concept is not None:
+                    key = normalize(args.concept)
+                    concept = next((item for item in concepts if normalize(item.name) == key), None)
+                    if concept is None:
+                        return 2, None, [_diagnostic("UNKNOWN_CONCEPT", f"Unregistered Concept: {args.concept}")]
             response = generation.search_active(args.store, args.query, include_stale=args.include_stale,
-                                                after=args.after, before=args.before, root=args.daily_root)
+                                                after=args.after, before=args.before, root=args.daily_root,
+                                                type_filter=args.type_filter, concept=concept,
+                                                related_concepts=tuple(concepts) if args.related else None)
             result = asdict(response)
+            if response.related is None:
+                result.pop("related")
+            extracted = not args.query.split() and any(value is not None for value in
+                        (args.after, args.before, args.type_filter, concept))
             for hit, original in zip(result["hits"], response.hits):
+                if not extracted:
+                    hit.pop("start_line", None)
                 hit["from_last_good_snapshot"] = original.from_last_good_snapshot
             return 0, result, []
         if operation == "sync":

@@ -6,7 +6,7 @@ foreach ($scriptName in 'common', 'init', 'daily', 'todo', 'quicklinks', 'db', '
 
 function Set-TestStartupDaily {
     param([string]$DateText, [string]$Content)
-    $path = Get-MdhDailyPath -DateText $DateText
+    $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $DateText
     Ensure-Directory -Path (Split-Path -Parent $path)
     [IO.File]::WriteAllText($path, $Content)
     return $path
@@ -14,6 +14,9 @@ function Set-TestStartupDaily {
 
 Describe 'mdstart' {
     BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
         $script:MDHRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $quicknotes = Join-Path $script:MDHRoot 'Quick Notes'
         $dailyRoot = Join-Path $script:MDHRoot 'Daily'
@@ -58,8 +61,8 @@ Describe 'mdstart' {
             $script:startupCalls.Add($Operation)
             if ($Operation -eq 'status') {
                 # Both Markdown stages must have completed before Status.
-                if (-not (Test-Path -LiteralPath (Get-MdhDailyPath -DateText $script:startupDate) -PathType Leaf) -or
-                    -not (Test-Path -LiteralPath (Get-MdhTodoPath) -PathType Leaf)) {
+                if (-not (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate) -PathType Leaf) -or
+                    -not (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext)) -PathType Leaf)) {
                     throw 'Markdown stages did not finish before Status'
                 }
             }
@@ -75,12 +78,14 @@ Describe 'mdstart' {
     }
 
     It 'creates Daily before TODO, then checks Status and rebuilds once without Sync' {
-        [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] before startup")
+        [IO.File]::WriteAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)), "# TODO`n`n## Tasks`n- [x] before startup")
         $output = (mdstart -NoOpen -Profile 6>&1) -join "`n"
         ($script:startupCalls -join ',') | Should Be 'status,rebuild'
-        [IO.File]::ReadAllText((Get-MdhDailyPath -DateText $script:startupDate)) | Should Match 'before startup'
-        [IO.File]::ReadAllText((Get-MdhTodoPath)) | Should Not Match 'before startup'
+        [IO.File]::ReadAllText((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate)) | Should Match 'before startup'
+        [IO.File]::ReadAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Not Match 'before startup'
         $output | Should Match 'rebuild 完了'
+        $output | Should Match '(?s)mdstart \|.*\[OK\] Daily \|.*\[OK\] TODO \|.*\[OK\] DB \|.*\[SKIP\] VS Code \|'
+        $output | Should Not Match '(?m)^\[OK\] (daily \d|(?-i:todo) \|)'
         $output | Should Match '(?m)^DB Status\s+\d+ ms$'
         $output | Should Match '(?m)^DB Rebuild\s+\d+ ms$'
         $output | Should Match '(?m)^DB Sync\s+-\s+Skipped$'
@@ -115,7 +120,7 @@ Describe 'mdstart' {
         $profile = @(mdstart -Profile -NoOpen -SkipDb -InformationVariable information 6>$null)
         $profile.Count | Should Be 0
         $display = ($information | ForEach-Object MessageData) -join "`n"
-        $display | Should Match '(?s)VS Code : 省略.*\[Performance Profile\]'
+        $display | Should Match '(?s)VS Code \| 省略.*\[Performance Profile\]'
         foreach ($stage in 'Daily', 'TODO', 'Other', 'Total') {
             $display | Should Match "(?m)^$stage\s+\d+ ms$"
         }
@@ -136,17 +141,17 @@ Describe 'mdstart' {
     }
 
     It 'repeats the same date without duplicating Daily, TODO history or routines' {
-        [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] completion`n- [ ] manual task")
+        [IO.File]::WriteAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)), "# TODO`n`n## Tasks`n- [x] completion`n- [ ] manual task")
         mdstart -NoOpen -SkipDb
-        $path = Get-MdhDailyPath -DateText $script:startupDate
+        $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate
         [IO.File]::AppendAllText($path, "`nmanual daily text`n")
         $script:startupClockReads = 0
         mdstart -NoOpen -SkipDb
-        @(Get-MdhExistingDailyDates).Count | Should Be 1
+        @(Get-MdhExistingDailyDates -Context (Get-MdhConfigContext)).Count | Should Be 1
         $dailyContent = [IO.File]::ReadAllText($path)
         ([regex]::Matches($dailyContent, 'completion')).Count | Should Be 1
         $dailyContent | Should Match 'manual daily text'
-        $todoContent = [IO.File]::ReadAllText((Get-MdhTodoPath))
+        $todoContent = [IO.File]::ReadAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)))
         ([regex]::Matches($todoContent, 'routine item')).Count | Should Be 1
         $todoContent | Should Match 'manual task'
         $todoContent | Should Match 'Quick Links'
@@ -165,15 +170,15 @@ Describe 'mdstart' {
             $lock.Dispose()
         }
         $output | Should Match '隣接日報 2026-11-21'
-        $output | Should Match 'Daily : 失敗'
+        $output | Should Match 'Daily \| 失敗 \| 対象日報: 新規作成'
         $script:startupCalls.Count | Should Be 0
-        (Test-Path -LiteralPath (Get-MdhTodoPath)) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Be $false
         [IO.File]::ReadAllText($previous) | Should BeExactly $old
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText $script:startupDate)) | Should Be $true
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate)) | Should Be $true
 
         $script:startupClockReads = 0
         $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
-        $output | Should Match 'Daily : (完了|警告付き完了)'
+        $output | Should Match 'Daily \| (完了|新規作成|更新|対象ファイルに変更なし|警告付き完了)'
         ($script:startupCalls -join ',') | Should Be 'status,rebuild'
         [IO.File]::ReadAllText($previous) | Should BeExactly "[→ 2026-11-23](2026-11-23.md)`n# Previous"
     }
@@ -190,10 +195,10 @@ Describe 'mdstart' {
             $lock.Dispose()
         }
         $output | Should Match '隣接日報 2026-11-25'
-        $output | Should Match 'Daily : 失敗'
+        $output | Should Match 'Daily \| 失敗'
         [IO.File]::ReadAllText($previous) | Should BeExactly "[→ 2026-11-23](2026-11-23.md)`n# Daily"
         [IO.File]::ReadAllText($next) | Should BeExactly $old
-        (Test-Path -LiteralPath (Get-MdhTodoPath)) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Be $false
         $script:startupCalls.Count | Should Be 0
     }
 
@@ -201,9 +206,9 @@ Describe 'mdstart' {
         $script:MDH_CONFIG.startup.open_files = @('{quicknotes}', '{today_daily}')
         $script:MDH_CONFIG.daily.template = Join-Path $script:MDHRoot 'missing-template.md'
         $output = (mdstart -Profile 3>&1 6>&1) -join "`n"
-        $output | Should Match 'Daily : 失敗'
+        $output | Should Match 'Daily \| 失敗'
         $output | Should Match '省略（Daily 失敗）'
-        (Test-Path -LiteralPath (Get-MdhTodoPath)) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Be $false
         $script:startupCalls.Count | Should Be 0
         $script:startupOpened.Count | Should Be 1
         $output | Should Match '(?m)^Daily\s+\d+ ms\s+Failed$'
@@ -214,11 +219,11 @@ Describe 'mdstart' {
 
     It 'stops DB and preserves checked TODO when Daily cannot accept archive entries' {
         $null = Set-TestStartupDaily -DateText $script:startupDate -Content "# Manual content`n"
-        [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] keep this")
+        [IO.File]::WriteAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)), "# TODO`n`n## Tasks`n- [x] keep this")
         $output = (mdstart -Profile -NoOpen 3>&1 6>&1) -join "`n"
-        $output | Should Match 'TODO  : 失敗'
+        $output | Should Match 'TODO \| 失敗'
         $output | Should Match '省略（TODO 失敗）'
-        [IO.File]::ReadAllText((Get-MdhTodoPath)) | Should Match '\[x\] keep this'
+        [IO.File]::ReadAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Match '\[x\] keep this'
         $script:startupCalls.Count | Should Be 0
         $output | Should Match '(?m)^Daily\s+\d+ ms$'
         $output | Should Match '(?m)^TODO\s+\d+ ms\s+Failed$'
@@ -228,7 +233,7 @@ Describe 'mdstart' {
     It 'treats missing routine definitions as a TODO warning and still checks DB' {
         Remove-Item -LiteralPath $script:MDH_CONFIG.todo.routine_file
         $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
-        $output | Should Match 'TODO  : 警告付き完了'
+        $output | Should Match 'TODO \| 警告付き完了'
         $output | Should Match '警告付き完了'
         ($script:startupCalls -join ',') | Should Be 'status,rebuild'
     }
@@ -285,7 +290,7 @@ Describe 'mdstart' {
         $output = (mdstart 3>&1 6>&1) -join "`n"
         $output | Should Match 'sync 失敗'
         ($script:startupCalls -join ',') | Should Be 'status,sync'
-        $script:startupOpened.Contains((Get-MdhDailyPath -DateText $script:startupDate)) | Should Be $true
+        $script:startupOpened.Contains((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate)) | Should Be $true
     }
 
     It 'reports a partial Sync as a warning and continues opening files' {
@@ -306,12 +311,12 @@ Describe 'mdstart' {
         $null = Set-TestStartupDaily -DateText '2026-11-20' -Content '# older'
         $previous = Set-TestStartupDaily -DateText '2026-11-22' -Content '# previous'
         $null = Set-TestStartupDaily -DateText '2026-11-24' -Content '# tomorrow'
-        $today = Get-MdhDailyPath -DateText $script:startupDate
+        $today = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate
         $script:MDH_CONFIG.startup.open_files = @('{today_daily}', 'Daily\2026\2026-11\..\2026-11\2026-11-23.md',
             'missing.md', '{previous_daily}', '{quicknotes}')
-        [IO.File]::WriteAllText((Get-MdhTodoPath), "# TODO`n`n## Tasks`n- [x] midnight")
+        [IO.File]::WriteAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)), "# TODO`n`n## Tasks`n- [x] midnight")
         $output = (mdstart -SkipDb -Verbose -Profile 3>&1 4>&1 6>&1) -join "`n"
-        $output | Should Match 'VS Code : 表示要求 3 件、警告 1 件'
+        $output | Should Match 'VS Code \| 表示要求 3 件、警告 1 件'
         $output | Should Match 'missing\.md'
         $output | Should Match '省略（-SkipDb）'
         ($script:startupOpened -join '|') | Should Be (@($today, $previous, $script:MDH_CONFIG.paths.quicknotes) -join '|')
@@ -325,12 +330,12 @@ Describe 'mdstart' {
     }
 
     It 'reports a VS Code launch error while keeping Markdown and DB successes' {
-        $script:startupOpenFailure = Get-MdhTodoPath
+        $script:startupOpenFailure = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $output = (mdstart 3>&1 6>&1) -join "`n"
-        $output | Should Match 'Daily : (完了|警告付き完了)'
-        $output | Should Match 'TODO  : 完了'
+        $output | Should Match 'Daily \| (完了|新規作成|更新|対象ファイルに変更なし|警告付き完了)'
+        $output | Should Match 'TODO \| ルーティン追加'
         $output | Should Match 'rebuild 完了'
-        $output | Should Match 'VS Code : 表示要求 1 件、警告 1 件'
+        $output | Should Match 'VS Code \| 表示要求 1 件、警告 1 件'
         $output | Should Match '警告付き完了'
     }
 
@@ -352,7 +357,7 @@ Describe 'mdstart' {
             '{quicknotes}\Projects\..\Overview.md', '{MDH_root}', '{daily}', '{aggregate}\index.md', $index, $aggregate
         )
 
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 6 items'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 6 items'
         ($script:startupOpened -join '|') |
             Should Be (@($overview, $project, $script:MDHRoot, $script:MDH_CONFIG.paths.daily, $index, $aggregate) -join '|')
     }
@@ -368,7 +373,7 @@ Describe 'mdstart' {
             '{quicknotes}\*.md', '{previous_daily}', '{quicknotes}\Overview.md'
         )
 
-        $result = Open-MdhStartupFiles -DateText $script:startupDate -WarningVariable warnings 3>$null
+        $result = Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate -WarningVariable warnings 3>$null
         $result | Should Be 'Requested 1 item, 16 warnings'
         $warnings.Count | Should Be 16
         @($warnings | Where-Object Message -Match '先頭に1個').Count | Should Be 3
@@ -386,31 +391,31 @@ Describe 'mdstart' {
         $script:MDH_CONFIG = Read-MdhConfiguration -MDHRoot $script:MDHRoot -MDHConfig $configPath
 
         $output = (mdstart -NoOpen -SkipDb 6>&1) -join "`n"
-        $output | Should Match 'VS Code : 省略（-NoOpen）'
+        $output | Should Match 'VS Code \| 省略（-NoOpen）'
         $script:startupOpened.Count | Should Be 0
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 1 item'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 1 item'
         $script:startupOpened[0] | Should Be $note
 
         $script:MDH_CONFIG.startup.open_files = '{quicknotes}\Overview.md'
         $script:MDH_CONFIG | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding utf8
         $script:MDH_CONFIG = Read-MdhConfiguration -MDHRoot $script:MDHRoot -MDHConfig $configPath
-        (Open-MdhStartupFiles -DateText $script:startupDate 3>$null) | Should Be '0 items, 1 warning'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate 3>$null) | Should Be '0 items, 1 warning'
         $script:startupOpened.Count | Should Be 1
     }
 
     It 'makes no display requests for empty, null or omitted settings and warns for nonarrays' {
         $script:MDH_CONFIG.startup.open_files = @()
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 0 items'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 0 items'
         $script:MDH_CONFIG.startup.open_files = $null
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 0 items'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 0 items'
         $script:MDH_CONFIG.startup = [pscustomobject]@{}
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 0 items'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 0 items'
         $script:MDH_CONFIG.PSObject.Properties.Remove('startup')
-        (Open-MdhStartupFiles -DateText $script:startupDate) | Should Be 'Requested 0 items'
+        (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate) | Should Be 'Requested 0 items'
 
         foreach ($invalid in '{quicknotes}', 123, @{ path = '{quicknotes}' }) {
             $script:MDH_CONFIG | Add-Member -Force -NotePropertyName startup -NotePropertyValue @{ open_files = $invalid }
-            (Open-MdhStartupFiles -DateText $script:startupDate -WarningVariable warnings 3>$null) |
+            (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText $script:startupDate -WarningVariable warnings 3>$null) |
                 Should Be '0 items, 1 warning'
             $warnings[0].Message | Should Match '配列で指定'
         }
@@ -425,10 +430,10 @@ Describe 'mdstart' {
             $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
 
             $output | Should Match 'Daily: Daily write error'
-            $output | Should Match 'Daily : 失敗'
-            $output | Should Match 'TODO  : 省略（Daily 失敗）'
-            $output | Should Match 'DB    : 省略（Daily 失敗）'
-            (Test-Path -LiteralPath (Get-MdhTodoPath)) | Should Be $false
+            $output | Should Match 'Daily \| 失敗'
+            $output | Should Match 'TODO \| 省略（Daily 失敗）'
+            $output | Should Match 'DB \| 省略（Daily 失敗）'
+            (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Be $false
             $script:startupCalls.Count | Should Be 0
         }
     }
@@ -439,11 +444,11 @@ Describe 'mdstart' {
 
             $output = (mdstart -NoOpen 3>&1 6>&1) -join "`n"
 
-            $output | Should Match 'Daily : (完了|警告付き完了)'
+            $output | Should Match 'Daily \| (完了|新規作成|更新|対象ファイルに変更なし|警告付き完了)'
             $output | Should Match 'TODO: TODO write error'
-            $output | Should Match 'TODO  : 失敗'
-            $output | Should Match 'DB    : 省略（TODO 失敗）'
-            $output | Should Match 'mdstart 2026-11-23 \| 部分失敗'
+            $output | Should Match 'TODO \| 失敗'
+            $output | Should Match 'DB \| 省略（TODO 失敗）'
+            $output | Should Match '\[ERROR\] 部分失敗'
             $script:startupCalls.Count | Should Be 0
         }
     }
@@ -477,7 +482,7 @@ Describe 'mdstart file display' {
             $env:PATH = "$cli;$originalPath"
             $env:MDH_TEST_CODE_LOG = $log
             $env:MDH_TEST_CLI_MARKER = 'expanded'
-            (Open-MdhStartupFiles -DateText '2026-11-23') | Should Be 'Requested 1 item'
+            (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23') | Should Be 'Requested 1 item'
             $arguments = Get-Content -Raw -LiteralPath $log | ConvertFrom-Json -NoEnumerate
             $arguments.Count | Should Be 2
             $arguments[0] | Should Be '--reuse-window'
@@ -510,7 +515,7 @@ Describe 'mdstart file display' {
         try {
             $env:PATH = "$TestDrive;$originalPath"
             $env:MDH_TEST_CODE_LOG = $log
-            $result = Open-MdhStartupFiles -DateText '2026-11-23' 3>$null
+            $result = Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23' 3>$null
         }
         finally {
             $env:PATH = $originalPath
@@ -539,7 +544,7 @@ Describe 'mdstart file display' {
         Mock Start-Process {}
 
         $warnings = @()
-        $result = Open-MdhStartupFiles -DateText '2026-11-23' -WarningVariable warnings 3>$null
+        $result = Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23' -WarningVariable warnings 3>$null
 
         $result | Should Be 'Requested 0 items, 1 warning'
         $warnings.Count | Should Be 1

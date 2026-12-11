@@ -12,7 +12,7 @@ function Set-TestMdhDailyFile {
         [switch]$Utf8Bom
     )
 
-    $path = Get-MdhDailyPath -DateText $DateText
+    $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $DateText
     Ensure-Directory -Path (Split-Path -Parent $path)
     [System.IO.File]::WriteAllText(
         $path,
@@ -49,6 +49,9 @@ $Appointments
 
 Describe 'MDH daily functions' {
     BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
         $testRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $dailyRoot = Join-Path $testRoot '01_Daily'
         $templatePath = Join-Path $testRoot 'mdtoday.md'
@@ -128,7 +131,7 @@ date: {{DATE}}
         $script:testOutlookApplication | Add-Member ScriptMethod GetNamespace { param($Kind) if ($Kind -ne 'MAPI') { throw 'not MAPI' }; $this.Namespace }
         Mock New-Object { $script:testOutlookApplication } -ParameterFilter { $ComObject -eq 'Outlook.Application' }
 
-        $result = Get-MdhDailyAppointments -Date $date
+        $result = Get-MdhDailyAppointments -Context (Get-MdhConfigContext) -Date $date
         $result.Status | Should Be 'Available'
         $items.Filter | Should Be ("[Start] < '{0}' AND [End] >= '{1}'" -f $date.AddDays(1).ToString('g'), $date.ToString('g'))
         ($result.Appointments -join "`n") | Should Be (@(
@@ -142,10 +145,10 @@ date: {{DATE}}
         $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
         $script:MDH_CONFIG.daily.update_links = $false
         $date = [datetime]'2026-01-02'
-        $output = @(Update-MdhDailyFile -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
+        $output = @(Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
         $output | Should Match '既定カレンダーから予定を取得できませんでした'
         $output | Should Not Match 'synthetic sensitive'
-        [IO.File]::ReadAllText((Get-MdhDailyPath -DateText '2026-01-02')) | Should Not Match '予定なし'
+        [IO.File]::ReadAllText((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02')) | Should Not Match '予定なし'
         $fixture = Get-TestMdhDailyContent -Appointments '- keep calendar entry'
         $target = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $fixture
 
@@ -153,7 +156,7 @@ date: {{DATE}}
             [pscustomobject]@{ Start = [datetime]'2026-01-02 09:00'; End = [datetime]'2026-01-02 10:00'; Subject = 'partial' }
             throw 'synthetic interrupted lookup'
         }
-        $output = @(Update-MdhDailyFile -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
+        $output = @(Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen 3>&1 6>&1) -join ' '
         $output | Should Match '既定カレンダーから予定を取得できませんでした'
         $output | Should Not Match 'synthetic interrupted'
         [IO.File]::ReadAllText($target) | Should Be $fixture
@@ -165,33 +168,33 @@ date: {{DATE}}
         $daily = $script:MDH_CONFIG.daily
         $daily.update_links = $false
         $daily.update_schedule = $false
-        $target = Get-MdhDailyPath -DateText '2026-01-02'
+        $target = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02'
 
-        $missing = Get-MdhDailyAppointments -Date $date
+        $missing = Get-MdhDailyAppointments -Context (Get-MdhConfigContext) -Date $date
         $missing.Status | Should Be 'Unavailable'
         $missing.Message | Should Be ''
         $daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue 'false'
-        (Get-MdhDailyAppointments -Date $date).Message | Should Match 'outlook_enabled'
+        (Get-MdhDailyAppointments -Context (Get-MdhConfigContext) -Date $date).Message | Should Match 'outlook_enabled'
         $daily.outlook_enabled = $false
-        (Get-MdhDailyAppointments -Date $date).Message | Should Be ''
+        (Get-MdhDailyAppointments -Context (Get-MdhConfigContext) -Date $date).Message | Should Be ''
         Assert-MockCalled Get-MdhOutlookAppointments -Times 0 -Exactly -Scope It
 
         $daily.outlook_enabled = $true
-        Update-MdhDailyFile -TargetDate $date -NoOpen
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen
         [IO.File]::ReadAllText($target) | Should Match '- 予定なし'
         $fixture = Get-TestMdhDailyContent -Appointments '- stale'
         $fixture = $fixture -replace '\r?\n', "`r`n"
         $null = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $fixture -Utf8Bom
-        Update-MdhDailyFile -TargetDate $date -NoOpen
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen
         [IO.File]::ReadAllText($target) | Should Be $fixture
         Assert-MockCalled Get-MdhOutlookAppointments -Times 1 -Exactly -Scope It
 
         $daily.update_schedule = $true
         $daily.outlook_enabled = $false
-        Update-MdhDailyFile -TargetDate $date -NoOpen
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen
         [IO.File]::ReadAllText($target) | Should Be $fixture
         $daily.outlook_enabled = $true
-        Update-MdhDailyFile -TargetDate $date -NoOpen
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate $date -NoOpen
         Assert-MockCalled Get-MdhOutlookAppointments -Times 2 -Exactly -Scope It
         $updated = [IO.File]::ReadAllText($target)
         $updated | Should Be ($fixture.Replace('- stale', '- 予定なし'))
@@ -210,7 +213,7 @@ date: {{DATE}}
         }
 
         daily '2026-01-02'
-        $specifiedPath = Get-MdhDailyPath -DateText '2026-01-02'
+        $specifiedPath = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02'
         (Test-Path -LiteralPath $specifiedPath) | Should Be $true
         $bytes = [System.IO.File]::ReadAllBytes($specifiedPath)
         ($bytes[0..2] -join ',') | Should Be '239,187,191'
@@ -218,15 +221,15 @@ date: {{DATE}}
             Should Not Match '- 予定なし'
 
         daily
-        (Test-Path -LiteralPath (Get-MdhDailyPath)) | Should Be $true
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext))) | Should Be $true
         mdtoday -DateText '2026-01-03' -Open
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-03')) | Should Be $true
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-03')) | Should Be $true
     }
 
     It 'creates the path for today and a specified date under the configured daily root' {
         $today = (Get-Date).ToString('yyyy-MM-dd')
-        (Get-MdhDailyPath) | Should Be (Join-Path $script:MDH_CONFIG.paths.daily "$($today.Substring(0, 4))\$($today.Substring(0, 7))\$today.md")
-        (Get-MdhDailyPath -DateText '2026-02-03') | Should Be (Join-Path $script:MDH_CONFIG.paths.daily '2026\2026-02\2026-02-03.md')
+        (Get-MdhDailyPath -Context (Get-MdhConfigContext)) | Should Be (Join-Path $script:MDH_CONFIG.paths.daily "$($today.Substring(0, 4))\$($today.Substring(0, 7))\$today.md")
+        (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-02-03') | Should Be (Join-Path $script:MDH_CONFIG.paths.daily '2026\2026-02\2026-02-03.md')
     }
 
     It 'finds the latest valid daily date across a year boundary' {
@@ -237,7 +240,7 @@ date: {{DATE}}
             'not a date'
         )
 
-        (Get-MdhLastDailyDate -BeforeDate '2026-01-01') | Should Be '2025-12-31'
+        (Get-MdhLastDailyDate -Context (Get-MdhConfigContext) -BeforeDate '2026-01-01') | Should Be '2025-12-31'
     }
 
     It 'selects the previous existing daily through daily -Prev' {
@@ -248,16 +251,19 @@ date: {{DATE}}
         daily -DateText '2026-01-02' -Prev
 
         Assert-MockCalled Open-IfExist -Times 1 -ParameterFilter {
-            $Path -eq (Get-MdhDailyPath -DateText '2026-01-01')
+            $Path -eq (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-01')
         }
     }
 
     It 'returns no previous date when the daily directory contains no logs' {
-        (Get-MdhLastDailyDate -BeforeDate '2026-01-01') | Should Be $null
+        (Get-MdhLastDailyDate -Context (Get-MdhConfigContext) -BeforeDate '2026-01-01') | Should Be $null
     }
 
     Context 'Bidirectional Daily navigation' {
         BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
             $script:MDH_CONFIG.daily.template = Join-Path $PSScriptRoot '../../50_settings/templates/DailyTemplate.md'
             $script:MDH_CONFIG.daily.update_schedule = $false
             Mock Open-IfExist {}
@@ -274,7 +280,7 @@ date: {{DATE}}
             $expected = "[→ 2026-01-06](2026-01-06.md)`n"
             [IO.File]::ReadAllText($previous) | Should Be ($expected + $body)
             ([IO.File]::ReadAllBytes($previous)[0..2] -join ',') | Should Be '239,187,191'
-            [IO.File]::ReadAllText((Get-MdhDailyPath -DateText '2026-01-06')) |
+            [IO.File]::ReadAllText((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-06')) |
                 Should Match '\[← 2026-01-02\]\(2026-01-02\.md\)'
         }
 
@@ -282,9 +288,9 @@ date: {{DATE}}
             foreach ($day in '2026-01-01', '2026-01-03', '2026-01-07', '2026-01-10', '2026-01-05') {
                 daily $day
             }
-            $previous = Get-MdhDailyPath -DateText '2026-01-03'
-            $target = Get-MdhDailyPath -DateText '2026-01-05'
-            $next = Get-MdhDailyPath -DateText '2026-01-07'
+            $previous = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-03'
+            $target = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-05'
+            $next = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-07'
             [IO.File]::ReadAllText($previous) | Should Match '\[← 2026-01-01\].*\| \[→ 2026-01-05\]'
             [IO.File]::ReadAllText($target) | Should Match '\[← 2026-01-03\].*\| \[→ 2026-01-07\]'
             [IO.File]::ReadAllText($next) | Should Match '\[← 2026-01-05\].*\| \[→ 2026-01-10\]'
@@ -315,7 +321,7 @@ date: {{DATE}}
             ($warning[0] -is [System.Management.Automation.WarningRecord]) | Should Be $true
             $warning[0].Message | Should Match '2026-01-02 のナビゲーション行を安全に識別できない'
             (Get-FileHash -LiteralPath $previous).Hash | Should Be $hash
-            (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-05') -PathType Leaf) | Should Be $true
+            (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-05') -PathType Leaf) | Should Be $true
         }
 
         It 'warns for malformed neighbor markers and keeps that file intact' {
@@ -352,7 +358,7 @@ date: {{DATE}}
                 $lock.Dispose()
             }
             $failure | Should Match '隣接日報 2026-01-01'
-            (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-05') -PathType Leaf) | Should Be $true
+            (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-05') -PathType Leaf) | Should Be $true
             [IO.File]::ReadAllText($previous) | Should Be $header
             daily '2026-01-05'
             [IO.File]::ReadAllText($previous) | Should BeExactly "[→ 2026-01-05](2026-01-05.md)`n# 本文"
@@ -361,8 +367,8 @@ date: {{DATE}}
         It 'keeps the first shipped Daily linkable across month and year boundaries' {
             daily '2025-12-30'
             daily '2026-02-02'
-            $previous = Get-MdhDailyPath -DateText '2025-12-30'
-            $next = Get-MdhDailyPath -DateText '2026-02-02'
+            $previous = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2025-12-30'
+            $next = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-02-02'
             [IO.File]::ReadAllText($previous) | Should Match '\[→ 2026-02-02\]\(\.\./\.\./2026/2026-02/2026-02-02\.md\)'
             [IO.File]::ReadAllText($next) | Should Match '\[← 2025-12-30\]\(\.\./\.\./2025/2025-12/2025-12-30\.md\)'
             Move-Item -LiteralPath $next -Destination (Join-Path $TestDrive 'moved.md')
@@ -376,7 +382,7 @@ date: {{DATE}}
 
         $rootFailureReported = $false
         try {
-            Get-MdhLastDailyDate -BeforeDate '2026-01-01'
+            Get-MdhLastDailyDate -Context (Get-MdhConfigContext) -BeforeDate '2026-01-01'
         }
         catch {
             $rootFailureReported = $true
@@ -387,7 +393,7 @@ date: {{DATE}}
     It 'rejects malformed and impossible dates' {
         $invalidDateRejected = $false
         try {
-            Get-MdhDailyPath -DateText '2026-02-30'
+            Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-02-30'
         }
         catch {
             $invalidDateRejected = $true
@@ -396,7 +402,7 @@ date: {{DATE}}
 
         $malformedDateRejected = $false
         try {
-            Resolve-MdhDailyDate -DateText 'not-a-date'
+            Resolve-MdhDailyDate -Context (Get-MdhConfigContext) -DateText 'not-a-date'
         }
         catch {
             $malformedDateRejected = $true
@@ -407,7 +413,7 @@ date: {{DATE}}
     It 'generates a new daily with date, weekday, links, and successful appointments' {
         $script:MDH_CONFIG.daily.template = 'mdtoday.md'
         $targetDate = [datetime]::ParseExact('2026-01-01', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
-        $content = New-MdhDailyContent `
+        $content = New-MdhDailyContent -Context (Get-MdhConfigContext) `
             -TargetDate $targetDate `
             -PreviousDate '2025-12-31' `
             -NextDate '2026-01-02' `
@@ -431,9 +437,9 @@ date: {{DATE}}
             }
         }
 
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
 
-        $content = [System.IO.File]::ReadAllText((Get-MdhDailyPath -DateText '2026-01-02'))
+        $content = [System.IO.File]::ReadAllText((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02'))
         [regex]::IsMatch($content, '<!-- MDH:APPOINTMENTS:START -->\r?\n<!-- MDH:APPOINTMENTS:END -->') | Should Be $true
         $content | Should Not Match '予定なし'
     }
@@ -448,9 +454,9 @@ date: {{DATE}}
             }
         }
 
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
 
-        $content = [System.IO.File]::ReadAllText((Get-MdhDailyPath -DateText '2026-01-02'))
+        $content = [System.IO.File]::ReadAllText((Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02'))
         $content | Should Match '- 予定なし'
     }
 
@@ -474,11 +480,11 @@ date: {{DATE}}
             }
         }
 
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         [System.IO.File]::ReadAllBytes($path) | Should Be $before
 
         Mock Get-MdhDailyAppointments { throw 'appointment failure' }
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         [System.IO.File]::ReadAllBytes($path) | Should Be $before
     }
 
@@ -497,7 +503,7 @@ date: {{DATE}}
             }
         }
 
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
 
         [System.IO.File]::ReadAllBytes($path) | Should Be $before
     }
@@ -520,7 +526,7 @@ date: {{DATE}}
         }
         $warnings = @()
 
-        Update-MdhDailyFile `
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) `
             -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)) `
             -WarningVariable warnings
 
@@ -541,7 +547,7 @@ date: {{DATE}}
         $path = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $content
         $script:MDH_CONFIG.daily.update_links = $false
 
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         $updated = [System.IO.File]::ReadAllText($path)
 
         $updated | Should Match '- 09:00 会議'
@@ -575,9 +581,9 @@ date: {{DATE}}
     It 'keeps repeated navigation and managed appointment updates idempotent' {
         $content = Get-TestMdhDailyContent -Appointments '- old managed appointment'
         $targetDate = [datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
-        $once = Update-MdhDailyNavigation -Content $content -TargetDate $targetDate -PreviousDate '2026-01-01'
+        $once = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $content -TargetDate $targetDate -PreviousDate '2026-01-01'
         $once = Update-MdhDailyAppointments -Content $once -Appointments @('- 09:00 予定')
-        $twice = Update-MdhDailyNavigation -Content $once -TargetDate $targetDate -PreviousDate '2026-01-01'
+        $twice = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $once -TargetDate $targetDate -PreviousDate '2026-01-01'
         $twice = Update-MdhDailyAppointments -Content $twice -Appointments @('- 09:00 予定')
 
         ([regex]::Matches($twice, '\[← 2026-01-01\]')).Count | Should Be 1
@@ -588,7 +594,7 @@ date: {{DATE}}
     It 'preserves manual navigation when more than one generated navigation line exists' {
         $content = "[← 2026-01-01](one.md)`n[→ 2026-01-03](three.md)`n# Heading"
         $warnings = @()
-        $updated = Update-MdhDailyNavigation `
+        $updated = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) `
             -Content $content `
             -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)) `
             -PreviousDate '2026-01-01' `
@@ -611,7 +617,7 @@ date: {{DATE}}
         $content = Get-TestMdhDailyContent -Appointments '- hand-entered appointment'
         $path = Set-TestMdhDailyFile -DateText '2026-01-02' -Content $content
         $script:MDH_CONFIG.daily.update_links = $false
-        Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         $updated = [System.IO.File]::ReadAllText($path)
         $updated | Should Match '\[← 2026-01-01\]'
         $updated | Should Match '- replacement appointment'
@@ -620,7 +626,7 @@ date: {{DATE}}
         $script:MDH_CONFIG.daily.update_schedule = $false
         Set-TestMdhDailyFile -DateText '2026-01-02' -Content 'previous'
         $path = Set-TestMdhDailyFile -DateText '2026-01-03' -Content (Get-TestMdhDailyContent -Appointments '- hand-entered appointment')
-        Update-MdhDailyFile `
+        Update-MdhDailyFile -Context (Get-MdhConfigContext) `
             -TargetDate ([datetime]::ParseExact('2026-01-03', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)) `
             -PreviousDate '2026-01-02'
         $updated = [System.IO.File]::ReadAllText($path)
@@ -633,26 +639,26 @@ date: {{DATE}}
         $script:MDH_CONFIG.daily.template = Join-Path $script:MDHRoot 'missing-template.md'
         $missingTemplateRejected = $false
         try {
-            Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+            Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         }
         catch {
             $missingTemplateRejected = $true
         }
         $missingTemplateRejected | Should Be $true
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-02')) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02')) | Should Be $false
 
         $invalidTemplatePath = Join-Path $script:MDHRoot 'invalid-template.md'
         [System.IO.File]::WriteAllText($invalidTemplatePath, '# Missing placeholders')
         $script:MDH_CONFIG.daily.template = $invalidTemplatePath
         $invalidTemplateRejected = $false
         try {
-            Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+            Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         }
         catch {
             $invalidTemplateRejected = $true
         }
         $invalidTemplateRejected | Should Be $true
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-02')) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02')) | Should Be $false
 
         [System.IO.File]::WriteAllText(
             $invalidTemplatePath,
@@ -661,13 +667,13 @@ date: {{DATE}}
         $script:MDH_CONFIG.daily.template = $invalidTemplatePath
         $invalidMarkersRejected = $false
         try {
-            Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+            Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         }
         catch {
             $invalidMarkersRejected = $true
         }
         $invalidMarkersRejected | Should Be $true
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-02')) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02')) | Should Be $false
 
         [System.IO.File]::WriteAllText(
             $invalidTemplatePath,
@@ -676,13 +682,13 @@ date: {{DATE}}
         $script:MDH_CONFIG.daily.template = $invalidTemplatePath
         $misplacedMarkersRejected = $false
         try {
-            Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+            Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         }
         catch {
             $misplacedMarkersRejected = $true
         }
         $misplacedMarkersRejected | Should Be $true
-        (Test-Path -LiteralPath (Get-MdhDailyPath -DateText '2026-01-02')) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-01-02')) | Should Be $false
     }
 
     It 'preserves an existing daily when reading fails because the file is locked' {
@@ -698,7 +704,7 @@ date: {{DATE}}
             [System.IO.FileShare]::None
         )
         try {
-            Update-MdhDailyFile -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+            Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact('2026-01-02', 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
         }
         catch {
             $failureReported = $true
@@ -835,7 +841,7 @@ date: {{DATE}}
                 ) -join $newline
                 $path = Set-TestMdhDailyFile -DateText $dateText -Content $content -Utf8Bom:$hasBom
 
-                Update-MdhDailyFile -TargetDate ([datetime]::ParseExact($dateText, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
+                Update-MdhDailyFile -Context (Get-MdhConfigContext) -TargetDate ([datetime]::ParseExact($dateText, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture))
 
                 $bytes = [System.IO.File]::ReadAllBytes($path)
                 $actualBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and
@@ -865,7 +871,7 @@ date: {{DATE}}
 
         daily -DateText '2026-11-22'
 
-        $path = Get-MdhDailyPath -DateText '2026-11-22'
+        $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-11-22'
         $file = Read-MdhTextFile -Path $path
         $file.HasUtf8Bom | Should Be $true
         $file.Content | Should Match 'date: 2026-11-22\r?\ntitle: ""\r?\ntags: \[\]\r?\nprojects: \[\]'
@@ -884,7 +890,7 @@ date: {{DATE}}
         $withLink | Should Match '<!-- MDH:APPOINTMENTS:END -->\r?\n- 手入力'
         daily -DateText '2026-11-22'
         (Read-MdhTextFile -Path $path).Content | Should BeExactly $withLink
-        Remove-Item -LiteralPath (Get-MdhDailyPath -DateText '2026-11-01')
+        Remove-Item -LiteralPath (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-11-01')
         daily -DateText '2026-11-22'
         $updated = Read-MdhTextFile -Path $path
         $updated.Content | Should BeExactly $manual
@@ -922,7 +928,7 @@ date: {{DATE}}
             "# 作業ログ`n# 🤖 自動入力`n## done"
         )
         foreach ($content in $cases) {
-            $updated = Update-MdhDailyNavigation -Content $content -TargetDate $targetDate -PreviousDate '2026-11-01'
+            $updated = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $content -TargetDate $targetDate -PreviousDate '2026-11-01'
             $updated | Should BeExactly $content
         }
     }
@@ -933,7 +939,7 @@ date: {{DATE}}
         $examples = "~~~markdown`n$canonical`n~~~`n[手入力](notes.md)`n# 作業ログ`n$canonical"
         $frontMatter = "---`ntext: |`n$canonical`n---`n`n"
         $source = "$frontMatter$canonical`n$examples"
-        $result = Update-MdhDailyNavigation -Content $source -TargetDate $date -PreviousDate '2026-11-20'
+        $result = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $source -TargetDate $date -PreviousDate '2026-11-20'
         $result | Should BeExactly "$frontMatter[← 2026-11-20](2026-11-20.md)`n$examples"
         foreach ($invalid in @(
             '[← 2026-11-01](2026-11-02.md)'
@@ -946,7 +952,7 @@ date: {{DATE}}
         )) {
             $text = "$invalid`n# 作業ログ"
             $warnings = @()
-            $result = Update-MdhDailyNavigation -Content $text -TargetDate $date -PreviousDate '2026-11-20' -WarningVariable warnings
+            $result = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $text -TargetDate $date -PreviousDate '2026-11-20' -WarningVariable warnings
             $result | Should BeExactly $text
             $warnings.Count | Should Be 1
         }
@@ -958,7 +964,7 @@ date: {{DATE}}
         $header = "---`r`ndate: 2026-11-22`r`n---`r`n`r`n"
         $body = "`r`n# 作業ログ`r`n[手入力](notes.md)"
         $old = "$header$start`r`n[← 2026-11-01](2026-11-01.md)`r`n$end`r`n$body"
-        $updated = Update-MdhDailyNavigation -Content $old -TargetDate ([datetime]::new(2026, 11, 22)) `
+        $updated = Update-MdhDailyNavigation -Context (Get-MdhConfigContext) -Content $old -TargetDate ([datetime]::new(2026, 11, 22)) `
             -PreviousDate '2026-11-20' -NextDate '2026-11-24'
         $updated | Should BeExactly "$header[← 2026-11-20](2026-11-20.md) | [→ 2026-11-24](2026-11-24.md)`r`n$body"
     }

@@ -4,6 +4,24 @@
 
 この文書は、`40_scripts/pwsh_scripts` が定義する利用者向け関数を記録する。`mdh.ps1` をドットソースして PowerShell セッションに読み込む。使用前の設定・テンプレート準備は[取扱説明書](01_getting-started.md)を参照。
 
+## CLI表示と配色
+
+状態ラベルは `[OK]`（成功）、`[WARN]`（警告）、`[ERROR]`（失敗）、`[SKIP]`（省略）、`[INFO]`（補足）です。変更なしと該当0件は正常な結果です。ラベルは画面表示用で、PowerShellのストリームや終了コードは各コマンドの契約に従います。
+
+既定の配色は `dark` です。明るい背景で利用する場合は、PowerShellで次のように切り替えます。
+
+```powershell
+$env:MDH_CLI_THEME = 'light'
+# 暗い背景用に戻す
+$env:MDH_CLI_THEME = 'dark'
+# 配色を無効にする
+$env:NO_COLOR = '1'
+# 無効化を解除する
+Remove-Item Env:NO_COLOR
+```
+
+`NO_COLOR` はテーマ設定より優先します。非VT端末、外部プロセスへの標準出力リダイレクト、`$PSStyle.OutputRendering = 'PlainText'`、配色定義の読み込み失敗時も色なしで表示します。製品付属の `50_settings/CliPalette.json` は起動やConfigの設定項目を増やしません。Raw応答とMarkdownプレビューは従来の形式です。
+
 ## 2. コマンド一覧
 
 MDHを読み込んだセッションではPowerShell標準のヘルプを利用できます。
@@ -23,9 +41,9 @@ Get-Help md-db -Full
 | `todo` | 実装済み | todoを更新し、完了タスクを最新日報へ記録して開く |
 | `quicklinks` | 実装済み | todoのQuick Links管理領域だけを更新して開く |
 | `mdopen` | 実装済み | 手入力のQuickLinksを一覧表示し、Alias指定で起動する |
+| `mdcopy` | 実装済み | コピー済みのMarkdownを貼付用の書式付きデータへ変換する |
 | `mdstart` | 実装済み | 当日日報・TODO・DB索引を準備し、設定した対象を開く |
-| `mdreverse` | 実装済み | Conceptを指定して日報のTopicを集約 |
-| `mdrun` | 実装済み | 登録済みConceptを集約し、全件成功時にindexを更新 |
+| `mdrun` | 実装済み | Conceptの集約・登録、月次・週次レポート |
 | `mdversion` | 実装済み | 読み込まれているMDHの製品バージョンを確認 |
 | `mdlist` | 実装済み | 有効設定、Concept、Typeを読み取り専用で確認 |
 | `mdhelp` | 実装済み | MDH公開コマンドの一覧と標準ヘルプを表示 |
@@ -117,7 +135,7 @@ todoの初期ファイルは `todo.file`（既定 `{quicknotes}\00_TODO.md`）�
 
 ### 概要
 
-todoファイルのQuick Links管理領域を更新して開く。今日・前日の日報、存在するアーカイブ、`tasks` 設定に対応する実在インデックスへのリンクを生成する。手入力を含む管理マーカー外の本文は変更しない。
+todoファイルのQuick Links管理領域を更新して開く。今日・前日の日報、存在するアーカイブ、`tasks` 設定に対応する実在インデックスへのリンクを生成する。実在するConcept一覧と当月・前月・当週・前週のレポートも掲載する。別ドライブの集約関連リンクは警告して省略する。手入力を含む管理マーカー外の本文は変更しない。
 
 ### 使用方法
 
@@ -142,15 +160,30 @@ README や設定テンプレートに関連記述があっても、以下のコ�
 
 予定の外部取得とdotfiles保存・復元は将来用。
 
-## `mdreverse` と `mdrun`
+## `mdrun`
 
 | コマンド | 動作 |
 |---|---|
-| `mdreverse '図書整理'` | 対象Conceptの全Typeを集約。未登録なら指定名で照合 |
-| `mdreverse '図書整理' -Register` | 新規Conceptを設定に保存してから集約 |
-| `mdreverse '図書整理' -Type Meeting` | 指定のTypeを絞り込み、Markdownを出力ストリームへ返す |
-| `mdreverse '図書整理' -Type Meeting -OutputPath './meeting.md'` | 作業ディレクトリ基準の指定先にexport。Typeの省略時は全Type |
-| `mdrun` | 登録済みConceptを処理。全件成功時だけindexを更新 |
+| `mdrun` | 全登録Conceptを集約し、全件成功時に `Concept/index.md` を更新 |
+| `mdrun -Monthly [yyyy-MM]` | 月次レポートを `Monthly/yyyy-MM.md` に保存 |
+| `mdrun -Weekly [yyyy-MM-dd]` | 指定日を含む週のレポートを月曜の日付で `Weekly/yyyy-MM-dd.md` に保存 |
+| `mdrun -Monthly -Previous` / `mdrun -Weekly -Previous` | 前の暦月／暦週を保存 |
+| `mdrun Python` または `mdrun -Concept Python` | 個別集約。未登録の場合は指定名で照合 |
+| `mdrun -Category 学習` | 既存Category内のConceptを集約。空Categoryは0件で正常終了 |
+| `mdrun -Register Python` | 新規Conceptを `未分類` に登録して集約 |
+| `mdrun -Register Python -Category 学習` | 既存Categoryを指定して登録・集約 |
+| `mdrun Python -Type Meeting` | 指定TypeのMarkdownを出力ストリームに返す |
+| `mdrun Python -OutputPath './Python.md'` | 作業ディレクトリ基準の指定先にexport |
+| `mdrun Python -Type Meeting -OutputPath './Python.md'` | 指定Typeに絞ってexport |
+| `mdrun -Help` | 詳細ヘルプを表示 |
+
+v3.0.0-rc.1では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
+
+複数Conceptの結果はCategory別に表示し、更新・変更なし・該当なしを区別します。`-Type` と `-OutputPath` は個別集約専用です。`-Help` は単独で指定してください。引数なしの全登録Concept集約だけがindexを更新します。`Concept`、`Register`、`Category` は登録済みの正式名称を補完します。
+
+月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態・絶対パスを表示します。
+
+登録時、登録済みConceptは所属を維持し、異なるCategoryの指定はエラーになります。Categoryの作成・削除とConceptの移動は設定ファイルで行います。名前の指定はNFKC＋casefoldで照合し、登録済みの名称を使って表示・出力します。通常の出力先は `10_Aggregate/Concept/Category/Concept.md` です。未登録のConceptは `未分類` に出力されます。
 
 `-Register` は `-Type`・`-OutputPath` と併用不可。Topicが0件の場合は既存の集約・exportを保持する。終了コードは `0` が成功、`1` が一部失敗、`2` が引数・設定エラー、`3` がPython環境エラー、`4` が集約全体の失敗。[操作例](03_daily-workflow.md#concept別の日報を集約する)
 
@@ -158,7 +191,7 @@ README や設定テンプレートに関連記述があっても、以下のコ�
 
 Windowsでは、仮想・マップ済みドライブを通常のドライブ文字付きパスで指定できます。集約ルートやその祖先には、Volume GUIDのボリューム直下を指すものを含め、対応するjunctionを使えます。集約ルート内部のjunctionは拒否されます。`mdrun` のindexは解決後の集約ルート直下に書き出されます。
 
-`mdreverse -OutputPath` では、明示したexportファイルの祖先にjunctionを使えます。Daily、QuickNotes、設定されたTODOファイル、設定ファイル、設定テンプレート、集約領域へのexportは別名パス経由でも拒否されます。`-Register` の設定保存ではjunctionを含むリパースポイントを拒否します。
+`mdrun <Concept> -OutputPath` では、明示したexportファイルの祖先にjunctionを使えます。Daily、QuickNotes、設定されたTODOファイル、設定ファイル、設定テンプレート、集約領域へのexportは別名パス経由でも拒否されます。`-Register` の設定保存ではjunctionを含むリパースポイントを拒否します。
 
 保存には出力ドライブがファイルの作成と置換に対応している必要があります。失敗時は、実行直後の `$LASTEXITCODE` とPowerShellのエラーメッセージで対象パスと理由を確認してください。`mdrun` が一部失敗した場合、成功したConceptの出力は更新されることがあります。indexは保持されます。複数プロセスによる同時集約や複数PCからの同時編集は保証範囲外です。
 
@@ -216,7 +249,11 @@ $response = mdsearch '図書 CSV' -Raw
 
 PowerShellは `$LASTEXITCODE` に操作結果を設定する。Python CLIは `contract_version`（1）、`operation`、`exit_code`、`result`、`diagnostics` を含むUTF-8 JSONを標準出力に1件返す。
 
-通常の `mdsearch` は検索元をセクションで分け、グループごとに見出しとパスを1回、その下に一致行を行番号順で表示する。件数はTopic、その他のDailyグループ、QuickNotesのファイル、グループ内の異なる一致行を区別する。原文ハッシュが一致しない場合やSTALEの場合は索引上の行番号と抜粋を表示する。`-List` は通常表示と同じ。`-FullPath` で絶対パスを表示し、外部保存先は既定でも絶対パスを表示する。`-DebugInfo` は構造化応答を情報ストリームに表示する。
+検索語に `-Type`、`-Concept`、`-From`、`-To` を組み合わせると、指定したすべての条件を満たす結果を返す。条件があれば検索語は省略でき、明示した空白の検索語も条件抽出に使える。空の検索語だけなら0件。Type・ConceptはDailyのTopicに適用する。Typeは `[Type]` 接頭辞に正規化した値で完全一致し、接頭辞なしと `[未分類]` を同じ分類として扱う。Conceptは登録名から解決し、Typeを除いたタイトルで集約と同じ所属規則を使う。登録済みConcept名はタブ補完できる。
+
+例として `mdsearch -From '2026-12-01' -Type 開発 -Limit 10` は、条件に一致するTopicを最大10件表示する。通常表示は既定で全検索元合計20グループ、各グループ5一致行まで。Daily、QuickNotesの順序を維持する。`-Limit 0` でグループ数の上限を解除でき、各グループの5行上限は維持される。総一致、返却、省略と、各グループの省略行を表示する。`-List` は通常表示と同じ。`-DebugInfo` は構造化応答を情報ストリームに表示する。
+
+通常表示は引用符のない絶対パスを使う。`-FullPath` も同じ表示になる。明示的な `-FullPath:$false` は、相対化できる場合に実行開始時のファイルシステム位置を基準に表示する。Rawのパスは従来どおり検索元ルート基準。原文ハッシュを確認できたDailyは `path.md:行番号` を表示する。STALEや原文を確認できない場合は索引位置を区別する。QuickNotesは検索取得時の行番号を表示する。
 
 ```powershell
 mdsearch "SQLite index" -Scope Daily
@@ -229,9 +266,21 @@ $response = mdsearch "SQLite index" -Scope All -Raw
 
 QuickNotes内のハードリンクは、リンク数にかかわらず通常のMarkdownとして検索する。ルート外のファイル名と同じファイル実体を共有する場合も、その内容が検索対象になる。検索ルートはファイルの探索範囲を定めるもので、アクセス権限を分離するセキュリティ境界ではない。集約出力では引き続きハードリンクを拒否する。
 
-`-From`、`-To`、`-IncludeStale` はDailyの条件で、`QuickNotes` 単独では指定できない。`All` はDaily、QuickNotesの順に表示し、期間指定はDailyに適用する。
+`-From`、`-To`、`-IncludeStale` はDailyの条件で、`QuickNotes` 単独では指定できない。`All` はDaily、QuickNotesの順に表示し、期間指定はDailyに適用する。Type・Concept指定時と、検索語なしで日付だけを指定した場合は、AllのQuickNotesを除外して理由を表示する。QuickNotes単独でこれらの条件を指定すると入力エラーになる。
 
 Dailyの `-Raw` は従来の構造化応答を返す。QuickNotesとAllの `-Raw` は `search_contract_version: 1` の応答を1件返し、実行した検索元の状態と結果を `sources` に含める。Allの `sources.daily.response` は従来のDaily応答そのもの。状態は `success`、`partial`、`error` で、`$LASTEXITCODE` は順に0、1、4。検索要求が不正な場合は実行前に終了コード2を返す。個別ファイルを読めずに続行した場合はQuickNotes結果の `incomplete` と `diagnostics` を確認する。エラー時は構造化応答を成功ストリームに送ってからエラーストリームに通知する。`-ErrorAction Stop` で中断しても応答を保持したい場合は、パイプラインで受け取った応答を処理する。
+
+Rawは既定で全グループ・全一致行を返す。明示 `-Limit` はグループ数だけを制限し、各 `matches` とQuickNotesの `lines` は全件返す。`search_window` に検索全体と検索元別の `total_groups`、`returned_groups`、`omitted_groups`、`total_matching_lines` を追加する。QuickNotesの `files_matched`、`matching_lines` は返却配列に対応し、`files_scanned` は検索全体の件数を維持する。意図的な検索元除外は `excluded_sources` に記録し、その検索元は `sources` に含めない。除外だけでは失敗・部分失敗にならない。条件抽出の `matches` は空配列で、`start_line` は確認できた索引上の開始行または `null`。Rawの `path` は従来の検索元ルート基準。
+
+`-Related` は非空の検索語とともにDailyまたはAllで指定する。登録Conceptを手掛かりに、直接一致しなかった日報Topicを理由付きで表示する。Type・Concept・日付・状態の条件は関連候補にも適用する。Allでは従来どおりQuickNotesの直接検索も行う。
+
+```powershell
+mdsearch 'SQLite' -Related -Type 開発
+$response = mdsearch 'SQLite' -Scope All -Related -Limit 5 -Raw
+$response.sources.daily.response.result.related
+```
+
+通常は関連候補を最大10件表示する。`-Limit` は直接一致の件数を指定し、Rawは全関連候補と採用理由を返す。Daily単独のRawでは `result.related` に格納する。`active_concepts` が空の場合は、検索語に一致した登録Conceptがない。開始行を特定できない場合は `start_line` に `null` を返す。
 
 索引と原文のSHA-256が一致する場合は一致行を表示し、対応する端末では一致語を色で強調する。SHA不一致・原文不在・読取り不能・STALEの場合は索引の抜粋を使い、行番号を `索引 L24` のように表示する。`-Raw` の位置は常に `snapshot_hash` が識別する索引元の位置。0件の場合は日本語の案内を表示し、不完全の可能性がある場合は除外件数と最終完全成功日時を表示する。
 
@@ -285,3 +334,16 @@ H2見出しを省略すると「未分類」に表示されます。親箇条書
 既定の配置は `{quicknotes}\quicklinks.md` です。`quicklinks.file` で変更できます。初回実行時には、既存の親ディレクトリ内にコメント付きの空テンプレートを作成し、その場所を表示します。登録済みのファイルは一覧・補完・起動で読み取ります。相対的な起動先はQuickLinksファイルの親ディレクトリから解決します。
 
 ファイル、フォルダ、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
+
+
+## `mdcopy`
+
+1. エディターでMarkdownを選択し、通常の Ctrl+C でコピーします。未保存の文章でも使用できます。
+2. MDHを読み込んだPowerShell 7で `mdcopy` を実行します。
+3. 貼り付け先で Ctrl+V を押します。書式を受け付けるアプリでは表・太字・TODOなどがHTMLで貼り付けられ、テキスト用にはMarkdown原文が利用できます。書式の保持範囲は貼り付け先によって異なります。
+
+引数は不要です。WindowsとPython 3.10以上、既存の製品用 `requirements.txt` の依存が必要です。`.venv/Scripts/python.exe`、PATH上の `python.exe` の順に確認します。DBは不要です。MDHをプロファイルに登録済みであれば、任意のショートカットから `pwsh -Command 'mdcopy; exit $LASTEXITCODE'` で呼び出せます。
+
+終了コード（PowerShellの `$LASTEXITCODE`）は 0 が二形式の格納成功、1 が原文のみ格納、2 が入力なし・不正、3 が環境・依存不足、4 が競合・読書き失敗です。競合時はコピーし直してから実行してください。書込失敗時は元のClipboard内容を完全には復元できない場合があります。
+
+WindowsのClipboard履歴・クラウド同期と、貼り付け先アプリによる通信はMDHの制御外です。

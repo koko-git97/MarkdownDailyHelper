@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 import sqlite3
 
+from .aggregate import Concept, UNCATEGORIZED, concept_terms, normalize, split_type, title_matches_concept
 from .parser import AUTOMATION, Daily, EOL
+from .related import RelatedResult, find_related
 from .storage import DailyRootMismatch, DatabaseIntegrityError, check_integrity, open_database, root_identity_path, transaction
 
 SCHEDULE = "📅 今日の予定"
@@ -50,6 +52,7 @@ class SearchHit:
     status: str
     snapshot_hash: str
     matches: tuple[Match, ...]
+    start_line: int | None = None
 
     @property
     def from_last_good_snapshot(self) -> bool:
@@ -66,6 +69,7 @@ class SearchResult:
     last_attempt: str | None
     stale_in_scope: int
     incomplete: bool
+    related: RelatedResult | None = None
 
 
 def _groups(daily: Daily):
@@ -231,16 +235,64 @@ def _matched_groups(db, terms, accepted, lower, upper) -> tuple[SearchHit, ...]:
     return tuple(SearchHit(*key, tuple(matches)) for key, matches in hits.items())
 
 
+def _condition_groups(db, accepted, lower, upper, *, topics_only=False):
+    states = ", ".join("?" for _ in accepted)
+    kind = "AND s.kind = 'topic'" if topics_only else ""
+    rows = db.execute(f"""
+        SELECT d.day, d.source_path, s.kind, s.group_start, s.title, f.status,
+               d.source_hash, MAX(CASE WHEN s.start = s.group_start THEN s.line END)
+        FROM searchable s JOIN daily d USING (daily_id)
+        JOIN sync_file f ON f.snapshot_id = d.daily_id
+        WHERE f.status IN ({states})
+          AND (? IS NULL OR d.day >= ?) AND (? IS NULL OR d.day <= ?)
+          {kind}
+        GROUP BY d.daily_id, s.kind, s.group_start
+        ORDER BY d.day DESC, s.group_start, s.kind
+    """, (*accepted, lower, lower, upper, upper))
+    return tuple(SearchHit(*row[:-1], (), row[-1]) for row in rows)
+
+
+def _filter_groups(hits, type_filter, concept):
+    normalized_type = normalize(type_filter) if type_filter is not None else None
+    vocabulary = concept_terms(concept) if concept is not None else None
+
+    def eligible(hit):
+        if hit.kind != "topic":
+            return False
+        label, title = split_type(hit.title)
+        return (normalized_type is None or normalize(label or UNCATEGORIZED) == normalized_type) and (
+            vocabulary is None or title_matches_concept(title, vocabulary))
+
+    return tuple(hit for hit in hits if eligible(hit))
+
+
+def _related_candidates(db, accepted, lower, upper, hits, type_filter, concept):
+    direct_keys = {(hit.path, hit.group_start) for hit in hits if hit.kind == "topic"}
+    candidates = _condition_groups(db, accepted, lower, upper, topics_only=True)
+    if type_filter is not None or concept is not None:
+        candidates = _filter_groups(candidates, type_filter, concept)
+    for hit in candidates:
+        if (hit.path, hit.group_start) not in direct_keys:
+            yield hit
+
+
 def search(path: Path, query: str, *, include_stale: bool = False,
            after: date | None = None, before: date | None = None,
-           expected_root_identity: str | None = None) -> SearchResult:
+           expected_root_identity: str | None = None, type_filter: str | None = None,
+           concept: Concept | None = None,
+           related_concepts: tuple[Concept, ...] | None = None) -> SearchResult:
     """Search stored snapshots without reading source files or updating SQLite.
 
-    Date bounds are inclusive. Blank queries return coverage with no hits.
+    Date bounds are inclusive. Blank queries extract groups only with a date or classification condition.
     """
     if after is not None and before is not None and after > before:
         raise ValueError("Search start date must not be after its end date")
+    if type_filter is not None and (not type_filter.strip() or "\0" in type_filter):
+        raise ValueError("Type must be nonblank and cannot contain NUL")
     terms = query_terms(query)
+    if related_concepts is not None and not terms:
+        raise ValueError("Related requires a nonblank search query")
+    classified = type_filter is not None or concept is not None
     accepted = ("CURRENT", "STALE") if include_stale else ("CURRENT",)
     lower = after.isoformat() if after is not None else None
     upper = before.isoformat() if before is not None else None
@@ -264,7 +316,21 @@ def search(path: Path, query: str, *, include_stale: bool = False,
             undated, = db.execute(
                 "SELECT COUNT(*) FROM sync_file WHERE day IS NULL AND status = 'INVALID'"
             ).fetchone()
-        hits = _matched_groups(db, terms, accepted, lower, upper)
+        if not terms and (classified or lower is not None or upper is not None):
+            hits = _condition_groups(db, accepted, lower, upper)
+        else:
+            hits = _matched_groups(db, terms, accepted, lower, upper)
+        if classified:
+            hits = _filter_groups(hits, type_filter, concept)
+        related = None
+        if related_concepts is not None:
+            candidates = _related_candidates(db, accepted, lower, upper, hits, type_filter, concept)
+            try:
+                related = find_related(db, query, terms,
+                                       (concept,) if concept is not None else related_concepts,
+                                       candidates)
+            except (ValueError, re.error) as error:
+                raise DatabaseIntegrityError(f"Related search failed: {error}") from error
 
     excluded = {state: counts.get(state, 0) for state in EXCLUDED_STATES if state not in accepted}
     incomplete = bool(
@@ -272,4 +338,4 @@ def search(path: Path, query: str, *, include_stale: bool = False,
         or any(excluded.get(state, 0) for state in ("STALE", "INVALID", "MISSING"))
     )
     return SearchResult(hits, excluded, undated, last_full_success, last_attempt,
-                        counts.get("STALE", 0) if include_stale else 0, incomplete)
+                        counts.get("STALE", 0) if include_stale else 0, incomplete, related)

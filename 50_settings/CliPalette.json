@@ -1,0 +1,29 @@
+{
+    "default": "dark",
+    "dark": {
+        "heading": "#FFB3BA",
+        "group": "#BAE1FF",
+        "item": "#BADDC9",
+        "highlight": "#F3D093",
+        "muted": "#B0BEC5",
+        "link": "#A6BCD8",
+        "success": "#BADDC9",
+        "warning": "#F2C6A0",
+        "error": "#FF8A80",
+        "skipped": "#A5C5CC",
+        "info": "#BAE1FF"
+    },
+    "light": {
+        "heading": "#A83E56",
+        "group": "#245E9C",
+        "item": "#28734D",
+        "highlight": "#85600F",
+        "muted": "#606B73",
+        "link": "#245E9C",
+        "success": "#28734D",
+        "warning": "#945515",
+        "error": "#C62828",
+        "skipped": "#496B75",
+        "info": "#245E9C"
+    }
+}

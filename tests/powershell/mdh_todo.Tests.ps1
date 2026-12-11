@@ -12,7 +12,7 @@ function Set-TestMdhTodoDaily {
         [string]$Content
     )
 
-    $path = Get-MdhDailyPath -DateText $DateText
+    $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $DateText
     Ensure-Directory -Path (Split-Path -Parent $path)
     [System.IO.File]::WriteAllText(
         $path,
@@ -24,6 +24,9 @@ function Set-TestMdhTodoDaily {
 
 Describe 'MDH todo functions' {
     BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
         $testRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $dailyRoot = Join-Path $testRoot '01_Daily'
         $quicknotesRoot = Join-Path $testRoot '00_QuickNotes'
@@ -60,21 +63,21 @@ Describe 'MDH todo functions' {
 
     It 'keeps TODO path references, default, root fallback and literal braces compatible' {
         $script:MDH_CONFIG.todo.file = ''
-        (Get-MdhTodoPath) | Should Be (Join-Path $script:MDH_CONFIG.paths.quicknotes '00_TODO.md')
+        (Get-MdhTodoPath -Context (Get-MdhConfigContext)) | Should Be (Join-Path $script:MDH_CONFIG.paths.quicknotes '00_TODO.md')
         $script:MDH_CONFIG.todo.file = '{DAILY}\tasks.md'
-        (Get-MdhTodoPath) | Should Be (Join-Path $script:MDH_CONFIG.paths.daily 'tasks.md')
+        (Get-MdhTodoPath -Context (Get-MdhConfigContext)) | Should Be (Join-Path $script:MDH_CONFIG.paths.daily 'tasks.md')
         $script:MDHRoot = $null
         $script:MDH_CONFIG.todo.file = '{MDH_root}\tasks{.md'
-        (Get-MdhTodoPath) | Should Be (Join-Path $script:MDH_CONFIG.paths.MDH_root 'tasks{.md')
+        (Get-MdhTodoPath -Context (Get-MdhConfigContext)) | Should Be (Join-Path $script:MDH_CONFIG.paths.MDH_root 'tasks{.md')
         $script:MDH_CONFIG.todo.file = '{aggregate}\tasks.md'
-        $message = try { Get-MdhTodoPath } catch { $_.Exception.Message }
+        $message = try { Get-MdhTodoPath -Context (Get-MdhConfigContext) } catch { $_.Exception.Message }
         $message | Should Match 'todo\.file に未定義のパス参照があります: \{aggregate\}'
     }
 
     It 'initializes todo.md and adds routines from the editable routine file' {
         todo
 
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         (Test-Path -LiteralPath $todoPath -PathType Leaf) | Should Be $true
         $content = [System.IO.File]::ReadAllText($todoPath)
         $content | Should Match '# TODO'
@@ -93,14 +96,14 @@ Describe 'MDH todo functions' {
 
         todo
 
-        $content = [System.IO.File]::ReadAllText((Get-MdhTodoPath))
+        $content = [System.IO.File]::ReadAllText((Get-MdhTodoPath -Context (Get-MdhConfigContext)))
         $content | Should Match '- \[ \] チェック済み定義'
         $content | Should Match '- \[ \] 未チェック定義'
         $content | Should Not Match '- \[x\] チェック済み定義'
     }
 
     It 'does not duplicate routines when todo runs repeatedly and preserves manual tasks' {
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $path,
             "# TODO`n`n## ルーティン`n- [x] 書架を確認する`n- [ ] 手入力ルーティン`n`n## やること`n- [ ] 手入力タスク`n",
@@ -119,7 +122,7 @@ Describe 'MDH todo functions' {
     }
 
     It 'does not add a routine when the same task already exists under another heading' {
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 書架を確認する`n",
@@ -135,7 +138,7 @@ Describe 'MDH todo functions' {
     }
 
     It 'migrates a legacy level-three routine heading to level two' {
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n### ルーティン`n- [x] 書架を確認する`n`n### やること`n",
@@ -179,7 +182,7 @@ Describe 'MDH todo functions' {
     }
 
     It 'adds changed routines without deleting routines already written in todo.md' {
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## ルーティン`n- [x] 旧ルーティン`n",
@@ -198,8 +201,78 @@ Describe 'MDH todo functions' {
         $content | Should Match '- \[ \] 新ルーティン'
     }
 
+
+    It 'links to an existing Concept index and preserves manual TODO content' {
+        $script:MDH_CONFIG.paths | Add-Member -NotePropertyName aggregate -NotePropertyValue (Join-Path $testRoot '集約 (案) #%')
+        $aggregate = $script:MDH_CONFIG.paths.aggregate
+        Ensure-Directory -Path $aggregate
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
+        $manual = "- [手入力](manual.md)"
+        $content = "# TODO`r`n## 🔗 Quick Links`r`n$manual`r`n"
+        [IO.File]::WriteAllText($todoPath, $content, [Text.UTF8Encoding]::new($true))
+        Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $todoPath
+        [IO.File]::ReadAllText($todoPath) | Should Not Match 'Concept一覧'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $aggregate 'Concept'))
+        [IO.File]::WriteAllText((Join-Path $aggregate 'Concept/index.md'), '# Concept')
+        Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $todoPath
+        $file = Read-MdhTextFile -Path $todoPath
+        $file.HasUtf8Bom | Should Be $true
+        $file.Content.StartsWith($content) | Should Be $true
+        $file.Content | Should Match '\[Concept一覧\]\(\.\./集約%20%28案%29%20%23%25/Concept/index\.md\)'
+        $file.Content | Should Not Match '(?<!\r)\n'
+        Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $todoPath
+        (Read-MdhTextFile -Path $todoPath).Hash | Should Be $file.Hash
+    }
+
+    It 'preserves literal percent escapes and Japanese in Markdown destinations' {
+        $source = Join-Path $testRoot 'notes/00_TODO.md'
+        $target = Join-Path $testRoot '日報 (案) #%20/記録.md'
+        Get-MdhQuickLink -SourcePath $source -TargetPath $target -Label '今日のログ' |
+            Should Be '  - [今日のログ](../日報%20%28案%29%20%23%2520/記録.md)'
+    }
+
+    It 'omits the aggregate index when the TODO path is on a different drive' {
+        $aggregate = Join-Path $testRoot '集約'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $aggregate 'Concept'))
+        [IO.File]::WriteAllText((Join-Path $aggregate 'Concept/index.md'), '# Concept')
+        $script:MDH_CONFIG.paths | Add-Member -NotePropertyName aggregate -NotePropertyValue $aggregate -Force
+        $otherDrive = if ([IO.Path]::GetPathRoot($aggregate) -eq 'Z:\') { 'Y:' } else { 'Z:' }
+        $todoPath = "$otherDrive\notes\00_TODO.md"
+        $output = @(Get-MdhQuickLinkContent -Context (Get-MdhConfigContext) -TodoPath $todoPath -DateText '2027-01-01' 3>&1)
+        ($output -join [Environment]::NewLine) | Should Match '別ドライブにあるConcept一覧'
+        ($output -join [Environment]::NewLine) | Should Not Match '\[Concept一覧\]'
+    }
+
+    It 'lists existing period reports across year boundaries and deduplicates tasks' {
+        $aggregate = Join-Path $testRoot 'Aggregate'
+        $script:MDH_CONFIG.paths | Add-Member -NotePropertyName aggregate -NotePropertyValue $aggregate -Force
+        $script:MDH_CONFIG | Add-Member -NotePropertyName tasks -NotePropertyValue ([pscustomobject]@{
+            Duplicate = [pscustomobject]@{ mode = 'aggregate'; rel_dir = '../Aggregate/Concept' }
+        }) -Force
+        foreach ($name in 'Concept', 'Monthly', 'Weekly') {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $aggregate $name))
+        }
+        foreach ($name in 'Concept/index.md', 'Monthly/2027-01.md', 'Monthly/2026-12.md', 'Weekly/2026-12-28.md', 'Weekly/2026-12-21.md') {
+            [IO.File]::WriteAllText((Join-Path $aggregate $name), '# Test')
+        }
+        [IO.File]::WriteAllText((Join-Path $aggregate 'index.md'), '# Legacy index')
+        $context = Get-MdhConfigContext
+        $todoPath = Get-MdhTodoPath -Context $context
+        $lines = (Get-MdhQuickLinkContent -Context $context -TodoPath $todoPath -DateText '2027-01-01') -join "`n"
+        $lines | Should Match 'Concept一覧.*Aggregate/Concept/index\.md'
+        $lines | Should Match '今月のレポート.*Monthly/2027-01\.md'
+        $lines | Should Match '先月のレポート.*Monthly/2026-12\.md'
+        $lines | Should Match '今週のレポート.*Weekly/2026-12-28\.md'
+        $lines | Should Match '先週のレポート.*Weekly/2026-12-21\.md'
+        $lines | Should Not Match 'Duplicate|Aggregate/index\.md'
+        [IO.File]::Delete((Join-Path $aggregate 'Weekly/2026-12-21.md'))
+        [IO.File]::Delete((Join-Path $aggregate 'Concept/index.md'))
+        $lines = (Get-MdhQuickLinkContent -Context $context -TodoPath $todoPath -DateText '2027-01-01') -join "`n"
+        $lines | Should Not Match '先週のレポート|Concept一覧'
+    }
+
     It 'keeps completed tasks in todo.md when no daily exists' {
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $path,
             "# TODO`n`n## やること`n- [x] 完了タスク`n",
@@ -214,7 +287,7 @@ Describe 'MDH todo functions' {
     It 'does not treat checkbox examples in fenced code blocks as tasks' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
         $dailyPath = Set-TestMdhTodoDaily -DateText $todayText -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $content = @'
 # TODO
 
@@ -253,7 +326,7 @@ Describe 'MDH todo functions' {
 ## 別の自動入力
 - 他の生成結果
 '@
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## ルーティン`n- [x] 書架を確認する`n`n## 仕事`n- [x] 図書一覧の整理`n- [ ] 未完了タスク`n",
@@ -349,7 +422,7 @@ Describe 'MDH todo functions' {
     It 'records same-named tasks in different headings and preserves consecutive completion rows' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
         $dailyPath = Set-TestMdhTodoDaily -DateText $todayText -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n### 部署A`n- [x] 同名タスク`n- [x] 連続タスク1`n- [x] 連続タスク2`n- [ ] 未完了タスク`n`n### 部署B`n- [x] 同名タスク`n",
@@ -372,7 +445,7 @@ Describe 'MDH todo functions' {
     It 'preserves the occurrence count of identical completed tasks in one heading' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
         $dailyPath = Set-TestMdhTodoDaily -DateText $todayText -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 同じ項目`n- [x] 同じ項目`n",
@@ -395,7 +468,7 @@ Describe 'MDH todo functions' {
 ## done
 - [TODO $todayText] ルーティン: 書架を確認する
 "@ | Out-Null
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## ルーティン`n`n## やること`n",
@@ -419,7 +492,7 @@ Describe 'MDH todo functions' {
 ## done
 $entry
 "@
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 完了タスク`n",
@@ -441,7 +514,7 @@ $entry
 # ✅ やったこと
 - 別の手入力記録
 '@
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 保留タスク`n",
@@ -461,9 +534,9 @@ $entry
             template = Join-Path $PSScriptRoot '..\..\50_settings\templates\DailyTemplate.md'
         }
         daily -DateText $todayText
-        $dailyPath = Get-MdhDailyPath -DateText $todayText
+        $dailyPath = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $todayText
         $before = Read-MdhTextFile -Path $dailyPath
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $todoText = '# TODO', '## やること', '- [x] 生成直後のタスク' -join [Environment]::NewLine
         [IO.File]::WriteAllText($todoPath, $todoText)
 
@@ -482,7 +555,7 @@ $entry
     It 'keeps completed tasks in todo.md when writing the daily fails' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
         Set-TestMdhTodoDaily -DateText $todayText -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n" | Out-Null
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 保留タスク`n",
@@ -505,7 +578,7 @@ $entry
     It 'does not duplicate daily entries when retrying after todo save fails' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
         $dailyPath = Set-TestMdhTodoDaily -DateText $todayText -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [x] 再試行タスク`n  - [x] 子タスク`n- [x] 再試行タスク`n  - [x] 子タスク`n",
@@ -525,15 +598,19 @@ $entry
             )
         }
 
+        $summary = $null
         $failureReported = $false
         try {
-            todo
+            Update-MdhTodo -Context (Get-MdhConfigContext) -SummaryForStartup ([ref]$summary) -NoOpen -ErrorAction Stop
         }
         catch {
             $failureReported = $true
         }
 
         $failureReported | Should Be $true
+        $summary.ArchivedCount | Should Be 2
+        $summary.RoutineAdded | Should Be $null
+        $summary.HeldCount | Should Be $null
         [System.IO.File]::ReadAllText($todoPath) | Should Match '- \[x\] 再試行タスク'
         $dailyEntry = [regex]::Escape("- [TODO $todayText] やること: 再試行タスク")
         ([regex]::Matches([System.IO.File]::ReadAllText($dailyPath), $dailyEntry)).Count | Should Be 2
@@ -546,7 +623,7 @@ $entry
     }
 
     It 'refuses cross-section markers and marker examples without writing any bytes' {
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $start = '<!-- MDH:QUICKLINKS:START -->'
         $end = '<!-- MDH:QUICKLINKS:END -->'
         foreach ($source in @(
@@ -557,7 +634,7 @@ $entry
         )) {
             [IO.File]::WriteAllText($path, $source, [Text.UTF8Encoding]::new($true))
             $hash = (Get-FileHash -LiteralPath $path).Hash
-            $warnings = @(Update-MdhQuickLinks -Path $path 3>&1)
+            $warnings = @(Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $path 3>&1)
             $warnings.Count | Should Be 1
             (Get-FileHash -LiteralPath $path).Hash | Should Be $hash
         }
@@ -566,7 +643,7 @@ $entry
     It 'transfers complete blocks and leaves commented examples' {
         $day = Get-Date -Format yyyy-MM-dd
         $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $protected = "<!--`n- [x] hidden`n-->`n`n- [x] parent`n`n  continuation`n  - [x] child"
         [IO.File]::WriteAllText($path, "# TODO`n`n$protected`n- [x] standalone`n")
         todo
@@ -581,25 +658,25 @@ $entry
     It 'counts identical blocks on retry and records different blocks with the same parent' {
         $day = Get-Date -Format yyyy-MM-dd
         $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n- [TODO $day] Tasks: parent`r`n  - [x] first`n"
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $same = "- [x] parent`n  - [x] first`n"
         $tasks = "## Tasks`n$same$same- [x] parent`n    ~~~`n  ## done`n    ~~~`n  - [x] second`n"
         [IO.File]::WriteAllText($path, $tasks)
-        Update-MdhTodo -DateText $day -NoOpen -RequireArchive
+        Update-MdhTodo -Context (Get-MdhConfigContext) -DateText $day -NoOpen -RequireArchive
         $history = [IO.File]::ReadAllText($dailyPath)
         ([regex]::Matches($history, 'Tasks: parent')).Count | Should Be 3
         ([regex]::Matches($history, '- \[x\] first')).Count | Should Be 2
         ([regex]::Matches($history, '- \[x\] second')).Count | Should Be 1
         [IO.File]::ReadAllText($path) | Should Not Match 'parent'
         [IO.File]::WriteAllText($path, $tasks)
-        Update-MdhTodo -DateText $day -NoOpen -RequireArchive
+        Update-MdhTodo -Context (Get-MdhConfigContext) -DateText $day -NoOpen -RequireArchive
         [IO.File]::ReadAllText($dailyPath) | Should BeExactly $history
     }
 
     It 'only counts root tasks for routine definitions and duplicate detection' {
-        $path = Get-MdhTodoRoutinePath
+        $path = Get-MdhTodoRoutinePath -Context (Get-MdhConfigContext)
         [IO.File]::WriteAllText($path, "- [ ] routine`n- [ ] unsupported`n    - [ ] child definition`n")
-        (@(Get-MdhTodoRoutineTasks) -join ',') | Should Be 'routine'
+        (@(Get-MdhTodoRoutineTasks -Context (Get-MdhConfigContext)) -join ',') | Should Be 'routine'
         $content = "## ルーティン`n`n## Tasks`n- [ ] parent`n    - [x] routine`n"
         $updated = Update-MdhTodoRoutineSection -Content $content -RoutineTasks @('routine')
         $updated | Should Match '(?m)^- \[ \] routine'
@@ -643,19 +720,19 @@ Independent text
         $day = Get-Date -Format yyyy-MM-dd
         $sample = "# ✅ やったこと`n`n<pre>`n# 🤖 自動入力`n## done`n</pre>`n`n"
         $dailyPath = Set-TestMdhTodoDaily -DateText $day -Content $sample
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [IO.File]::WriteAllText($path, "# TODO`n`n- [x] parser integration`r`n  - [x] child integration`n    - [x] grandchild integration`n  integration note`n")
         $before = (Get-FileHash -LiteralPath $dailyPath).Hash
         $todoBefore = (Get-FileHash -LiteralPath $path).Hash
         $failure = $null
-        try { Update-MdhTodo -DateText $day -NoOpen -RequireArchive }
+        try { Update-MdhTodo -Context (Get-MdhConfigContext) -DateText $day -NoOpen -RequireArchive }
         catch { $failure = $_.Exception.Message }
         $failure | Should Match 'チェックを保持'
         (Get-FileHash -LiteralPath $dailyPath).Hash | Should Be $before
         (Get-FileHash -LiteralPath $path).Hash | Should Be $todoBefore
         [IO.File]::ReadAllText($path) | Should Match '\[x\] parser integration'
         [IO.File]::AppendAllText($dailyPath, "# 🤖 自動入力`n## done`n")
-        Update-MdhTodo -DateText $day -NoOpen -RequireArchive
+        Update-MdhTodo -Context (Get-MdhConfigContext) -DateText $day -NoOpen -RequireArchive
         $pythonRoot = Join-Path $PSScriptRoot '../../40_scripts/py_scripts'
         $result = & $env:MDH_TEST_PYTHON_EXECUTABLE -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from mdh_db.parser import parse_daily; records = parse_daily(Path(sys.argv[2]).read_bytes()).completions; assert len(records) == 1 and "grandchild integration" in records[0].payload and "integration note" in records[0].payload; print(records[0].task)' $pythonRoot $dailyPath
         $LASTEXITCODE | Should Be 0
@@ -665,7 +742,7 @@ Independent text
     It 'preserves mixed line endings outside routine, completion and Quick Links edits' {
         $day = Get-Date -Format yyyy-MM-dd
         $null = Set-TestMdhTodoDaily -DateText $day -Content "# ✅ やったこと`n`n# 🤖 自動入力`n## done`n"
-        $path = Get-MdhTodoPath
+        $path = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $prefix = "# TODO`r`n`n手入力A`r`n手入力B`n`r`n"
         $suffix = "## Notes`n手入力C`r`n手入力D"
         $start = '<!-- MDH:QUICKLINKS:START -->'
@@ -723,7 +800,7 @@ Independent text
     }
 
     It 'updates only the Quick Links managed block and leaves task checkboxes unchanged' {
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [System.IO.File]::WriteAllText(
             $todoPath,
             "# TODO`n`n## やること`n- [ ] 手入力タスク`n`n## 🔗 Quick Links`n- 手入力リンク`n",
@@ -734,9 +811,9 @@ Independent text
         Ensure-Directory -Path (Split-Path -Parent $programIndex)
         [System.IO.File]::WriteAllText($programIndex, '# Program')
 
-        Update-MdhQuickLinks -Path $todoPath
+        Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $todoPath
         $first = [System.IO.File]::ReadAllText($todoPath)
-        Update-MdhQuickLinks -Path $todoPath
+        Update-MdhQuickLinks -Context (Get-MdhConfigContext) -Path $todoPath
         $second = [System.IO.File]::ReadAllText($todoPath)
 
         $second | Should Match '- \[ \] 手入力タスク'
@@ -749,7 +826,7 @@ Independent text
 
     It 'keeps completed tasks when the latest daily is legacy or its new destination is ambiguous' {
         $todayText = (Get-Date).ToString('yyyy-MM-dd')
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         $todoText = "# TODO`n## やること`n- [x] 保留タスク`n"
         $cases = @(
             "# ✅ やったこと`n## done`n- 旧履歴`n"
@@ -778,7 +855,7 @@ Independent text
         $entry = "- [TODO $todayText] やること: 保留タスク"
         $content = "# ✅ やったこと`n## done`n$entry`n# 🤖 自動入力`n## done`n$entry`n"
         $dailyPath = Set-TestMdhTodoDaily -DateText $todayText -Content $content
-        $todoPath = Get-MdhTodoPath
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         [IO.File]::WriteAllText($todoPath, "# TODO`n## やること`n- [x] 保留タスク`n")
 
         todo -WarningVariable warnings

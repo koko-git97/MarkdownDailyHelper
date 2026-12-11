@@ -1,3 +1,60 @@
+function Test-MdhCliTerminal {
+    $Host.UI.SupportsVirtualTerminal -and -not [Console]::IsOutputRedirected
+}
+
+function Test-MdhCliColor {
+    (Test-MdhCliTerminal) -and -not (Test-Path Env:NO_COLOR) -and
+        ($PSVersionTable.PSVersion -lt [version]'7.2' -or $PSStyle.OutputRendering -ne 'PlainText')
+}
+
+function Get-MdhCliPalette {
+    if (-not (Test-MdhCliColor)) { return }
+    $theme = $env:MDH_CLI_THEME
+    if ([string]::IsNullOrEmpty($theme)) { $theme = 'dark' }
+    if ($theme -cnotin @('dark', 'light')) { return }
+
+    try {
+        $path = Join-Path (Join-Path $PSScriptRoot '../..') '50_settings/CliPalette.json'
+        $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop |
+            ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ($data -isnot [System.Collections.IDictionary] -or $data.default -cne 'dark') { return }
+        $palette = @{}
+        foreach ($name in 'dark', 'light') {
+            if ($data[$name] -isnot [System.Collections.IDictionary]) { return }
+            foreach ($role in 'heading', 'group', 'item', 'highlight', 'muted', 'link',
+                    'success', 'warning', 'error', 'skipped', 'info') {
+                $rgb = $data[$name][$role]
+                if ($rgb -isnot [string] -or $rgb -notmatch '\A#[0-9a-fA-F]{6}\z') { return }
+                if ($name -ceq $theme) {
+                    $red = [Convert]::ToInt32($rgb.Substring(1, 2), 16)
+                    $green = [Convert]::ToInt32($rgb.Substring(3, 2), 16)
+                    $blue = [Convert]::ToInt32($rgb.Substring(5, 2), 16)
+                    $palette[$role] = "$([char]27)[38;2;$red;$green;$($blue)m"
+                }
+            }
+        }
+        return $palette
+    }
+    catch {
+        # A palette is optional for command execution.
+    }
+}
+
+function Format-MdhCliText {
+    param([string]$Text, [string]$Role, [hashtable]$Palette)
+    if ($Palette -and $Palette.ContainsKey($Role)) {
+        return "$($Palette[$Role])$Text$([char]27)[0m"
+    }
+    return $Text
+}
+
+function Write-MdhCliStatus {
+    param([string]$State, [string]$Text, [hashtable]$Palette, [string]$Indent)
+    $roles = @{ OK = 'success'; WARN = 'warning'; ERROR = 'error'; SKIP = 'skipped'; INFO = 'info' }
+    $label = Format-MdhCliText "[$State]" $roles[$State] $Palette
+    Write-Host "$Indent$label $Text"
+}
+
 # 計測を開始した工程だけを記録する。終了状態を記録できなかった工程は失敗として表示する。
 function Start-MdhProfileStage {
     param([System.Collections.IDictionary]$Stages, [string]$Name)
@@ -38,7 +95,7 @@ function Write-MdhPerformanceProfile {
 
 function Get-MdhPublicCommandNames {
     'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch',
-    'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp'
+    'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy'
 }
 
 # 許可されたパス参照を一度だけ展開する。

@@ -13,7 +13,7 @@
 | `paths.MDH_root` | 空欄なら読み込んだリポジトリのルートを使う。値を入れる場合は実際のルートと一致させる |
 | `paths.daily` | 空欄ならリポジトリ内の `01_Daily`。必要なら日報保存先を指定 |
 | `paths.quicknotes` | 空欄なら `00_QuickNotes`。既定のTODOの親ディレクトリ |
-| `paths.aggregate` | 空欄なら `10_Aggregate`。Concept集約とindexの保存先 |
+| `paths.aggregate` | 空欄なら `10_Aggregate`。Concept・月次・週次レポートの保存ルート |
 | `daily.template` | 実在するテンプレートを指定。現在のファイルは `50_settings\templates\DailyTemplate.md` |
 | `daily.update_links` | 既存日報の前後リンク更新を制御 |
 | `daily.update_schedule` | Outlookが有効な場合の既存日報の予定取得・管理領域更新を制御。`false` なら既存日報を維持 |
@@ -32,7 +32,7 @@
 
 ## 設定の変更
 
-PowerShell セッションで読み込まれている設定は、初期化時に `config.json` から読み込まれます。設定ファイルを編集した後は、MDH を再度読み込むために新しい PowerShell セッションを開くか、必要に応じて設定とスクリプトを再読み込みしてください。
+設定の変更は、次に設定を使うコマンドを実行したときに反映されます。実行中のコマンドは開始時の設定を使います。設定が読めない場合は、設定を使う処理が停止します。設定を修正して再実行してください。
 
 `paths.daily`、`paths.quicknotes`、`paths.aggregate` の相対パスはMDHルート基準です。これらは表の順に解決され、`{MDH_root}` と先に解決済みのパスを参照できます。変更すると次回以降の読込先や書込先が変わるため、実行前に保存先を確認してください。
 
@@ -41,7 +41,7 @@ PowerShell セッションで読み込まれている設定は、初期化時に
 | 設定 | 設定内容 |
 | --- | --- |
 | `startup.open_files` | `mdstart` が設定順に表示を要求するファイル・フォルダーの配列。配布時の順序と参照の種類は[朝の作業](03_daily-workflow.md#朝の作業を始める)を参照 |
-| `concepts` | Concept名をキーにしたオブジェクト。各項目に照合用の文字列配列 `keywords` と任意の `category` を指定できる。未登録時は空オブジェクト |
+| `categories` | Category名をキーにし、各Categoryの `concepts` にConcept名と照合用の `keywords` を設定します。正式名称 `未分類` のCategoryが必須です。 |
 | `tasks` | Quick Linksの既存ページへのリンク設定。項目名が表示名、`rel_dir` の省略時は項目名がディレクトリ名。対応するページが実在する場合に表示 |
 | `dotfiles`、`paths.MY_root` | 配布テンプレートにある将来用・旧項目。現行機能の設定には使われない |
 
@@ -61,16 +61,23 @@ PowerShell セッションで読み込まれている設定は、初期化時に
       "{today_daily}"
     ]
   },
-  "concepts": {
-    "図書整理": {
-      "keywords": ["図書", "貸出"],
-      "category": "検証"
-    }
+  "categories": {
+    "検証": {"concepts": {"耐湿試験": {"keywords": ["耐湿", "湿熱"]}}},
+    "未分類": {"concepts": {}}
   }
 }
 ```
 
-既存の `config.json` で `daily.outlook_enabled` を JSON の真偽値 `true` にすると、Classic Outlook の既定カレンダーから日報の対象日に重なる予定を取得します。既存の `daily` オブジェクトに項目を追加し、MDHを読み込み直してください。未設定・`false`・不正な値の場合はOutlookにアクセスしません。`mdlist config` で有効値を確認できます。
+### 旧Concept設定からの移行
+
+1. 編集前に `50_settings/config.json` を安全な場所へバックアップします。機密設定を外部AIサービスへ送信しないでください。
+2. トップレベルに `categories` を追加し、旧 `concepts` の各項目を旧 `category` 名に対応するCategoryの `concepts` に移します。Category未指定の項目は `未分類` の `concepts` に移します。該当項目がなくても上の例のように `未分類` を用意します。
+3. 移したConceptから旧 `category` 属性を取り除き、トップレベルの旧 `concepts` を削除します。空白だけの名前や、Unicode NFKC＋casefoldで一致する名前を修正します。Category名はCategory間、Concept名は所属を問わず全Concept間で一意にします。
+4. 保存後に `mdlist concept` で定義を確認します。通常の集約先は `10_Aggregate/Concept/Category/Concept.md` です。既存の集約は旧保存先に残ります。
+
+移行は手動で行います。旧設定の自動変換や上書きは行われません。旧形式やConcept設定の異常は集約とConcept一覧で報告されます。日報、TODO、通常検索、DB同期、QuickLinksは共通設定が正常なら引き続き利用できます。
+
+既存の `config.json` で `daily.outlook_enabled` を JSON の真偽値 `true` にすると、Classic Outlook の既定カレンダーから日報の対象日に重なる予定を取得します。既存の `daily` オブジェクトに項目を追加し、対象コマンドを実行してください。未設定・`false`・不正な値の場合はOutlookにアクセスしません。`mdlist config` で有効値を確認できます。
 
 `daily.update_schedule` が `false` の場合も、新規日報はOutlookが有効なら予定を取得します。既存日報を更新するには両方を有効にしてください。
 

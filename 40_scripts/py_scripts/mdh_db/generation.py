@@ -15,6 +15,7 @@ import stat
 from time import sleep
 from uuid import uuid4
 
+from .aggregate import Concept
 from .search import SearchResult, search
 from .storage import (DailyRootMismatch, DatabaseIntegrityError, SchemaVersionError, check_integrity,
                       create_database, open_database, root_identity_path, transaction)
@@ -148,7 +149,9 @@ def status_active(store: Path, root: Path | None = None) -> dict:
 
 def search_active(store: Path, query: str, *, include_stale: bool = False,
                   after: date | None = None, before: date | None = None,
-                  root: Path | None = None) -> SearchResult:
+                  root: Path | None = None, type_filter: str | None = None,
+                  concept: Concept | None = None,
+                  related_concepts: tuple[Concept, ...] | None = None) -> SearchResult:
     path = active_path(store)
     expected = None
     if root is not None:
@@ -157,7 +160,8 @@ def search_active(store: Path, query: str, *, include_stale: bool = False,
         except OSError as error:
             raise ActiveDatabaseError(f"Cannot resolve configured Daily root: {root}") from error
     return search(path, query, include_stale=include_stale, after=after, before=before,
-                  expected_root_identity=expected)
+                  expected_root_identity=expected, type_filter=type_filter, concept=concept,
+                  related_concepts=related_concepts)
 
 
 def sync_active(store: Path, root: Path, *, confirm_deletions: Iterable[str] = ()) -> SyncResult:

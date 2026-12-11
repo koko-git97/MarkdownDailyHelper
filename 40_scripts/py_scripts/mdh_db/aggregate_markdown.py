@@ -1,16 +1,17 @@
 """Rebase recognized Markdown destinations without reserializing Topic bodies."""
 
-from bisect import bisect_left
+from collections import defaultdict
+from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
 from urllib.parse import quote, unquote, urlsplit
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_block import table
+from markdown_it.rules_block import fence, table
 from markdown_it.rules_inline import image, link
 
-from .aggregate import Entry, grouped_entries, relative_url
+from .aggregate import UNCATEGORIZED, AggregateError, Entry, normalize, relative_url
 
 
 def _destination_spans(content: str, env: dict):
@@ -146,16 +147,6 @@ def topic_body(entry: Entry, directory: Path, warnings: list[str], env: dict) ->
     rows = body.split("\n")
     offsets = _line_offsets(body)
     edits = []
-    first_line = bisect_left(entry.source.line_starts, entry.topic.heading.span.end)
-    for section in entry.topic.sections:
-        heading = section.heading
-        row = heading.span.line - 1 - first_line
-        marker = re.match(r" {0,3}(#{3,6})(?=[ \t]|$)", rows[row])
-        if heading.level == 6:
-            warn("H6 is already the deepest heading")
-        elif marker:
-            pos = offsets[row] + marker.start(1)
-            edits.append((pos, pos, "#"))
     parser = MarkdownIt("commonmark").enable("table")
     parser.block.ruler.at("table", _table_with_source_positions, {"alt": ["paragraph", "reference"]})
     for token in parser.parse(body, dict(env)):
@@ -189,19 +180,170 @@ def topic_body(entry: Entry, directory: Path, warnings: list[str], env: dict) ->
     return body.strip("\n")
 
 
+
+def _plain_text(tokens):
+    return "".join(
+        _plain_text(token.children) if token.children else
+        token.content if token.type in ("text", "text_special", "code_inline") else
+        " " if token.type in ("softbreak", "hardbreak") else ""
+        for token in tokens
+    )
+
+
+def _escape_label(text):
+    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", text)
+
+
+class _AnchorAttributes(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+
+    def handle_starttag(self, tag, attrs):
+        self.ids.update(value.lower() for key, value in attrs if key in ("id", "name") and value)
+
+
+def _occupied_ids(parser, markdown):
+    html = _AnchorAttributes()
+    slugs = set()
+    tokens = parser.parse(markdown)
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open":
+            text = _plain_text(tokens[index + 1].children or []).lower().strip()
+            # Keep Unicode letters, combining marks, digits, underscores and hyphens.
+            slug = re.sub(r"[^\w\s\-\u0300-\u036f]", "", text)
+            slug = re.sub(r"\s", "-", slug)
+            slugs.add(slug)
+            # Only ASCII IDs are generated here. Reserve the ASCII projection as well.
+            slugs.add(slug.encode("ascii", errors="ignore").decode("ascii"))
+        elif token.type == "html_block":
+            html.feed(token.content)
+        elif token.type == "inline":
+            for child in token.children or []:
+                if child.type == "html_inline":
+                    html.feed(child.content)
+    return html.ids | slugs
+
+
+def _closing_fence(parser, body):
+    def observe(state, start, end, silent):
+        matched = fence(state, start, end, silent)
+        if matched and not silent:
+            token = state.tokens[-1]
+            token.meta["implicit_close"] = token.content == state.getLines(
+                start + 1, token.map[1], state.sCount[start], True)
+        return matched
+
+    parser.block.ruler.at("fence", observe, {"alt": ["paragraph", "reference", "blockquote", "list"]})
+    tokens = parser.parse(body)
+    if tokens and (last := tokens[-1]).type == "fence" and last.level == 0 and last.meta["implicit_close"]:
+        return last.markup
+    return ""
+
+
+def _validate_navigation(parser, markdown, toc, anchors, headings, expected_toc):
+    tokens = parser.parse(markdown)
+    wanted = dict(zip([toc, *anchors], ["## 目次", *headings]))
+    positions = []
+    for index, token in enumerate(tokens):
+        if token.type != "paragraph_open" or token.level != 0:
+            continue
+        children = tokens[index + 1].children or []
+        if len(children) != 2 or any(child.type != "html_inline" for child in children):
+            continue
+        match = re.fullmatch(r'<a id="([a-z0-9-]+)" name="\1">', children[0].content)
+        if match and match[1] in wanted and children[1].content == "</a>":
+            heading = tokens[index + 3:index + 5]
+            if (len(heading) != 2 or heading[0].type != "heading_open" or heading[0].tag != "h2"
+                    or heading[0].level or heading[1].content != wanted[match[1]][3:]):
+                raise AggregateError("Navigation anchor has no matching H2")
+            positions.append((match[1], index))
+    if [anchor for anchor, _ in positions] != list(wanted):
+        raise AggregateError("Navigation anchors are missing, duplicated or out of order")
+
+    def fragments(start, stop):
+        return [href[1:] for token in tokens[start:stop] for child in token.children or []
+                if child.type == "link_open" and (href := child.attrGet("href")) and href.startswith("#")]
+
+    end = positions[1][1] if anchors else len(tokens)
+    if fragments(positions[0][1], end) != expected_toc:
+        raise AggregateError("Invalid table of contents links")
+    for _, index in positions[1:]:
+        # The backlink must be in the generated paragraph immediately after H2.
+        if index + 6 >= len(tokens) or tokens[index + 6].type != "paragraph_open" or fragments(index + 6, index + 9) != [toc]:
+            raise AggregateError("Invalid table of contents backlink")
+
+
 def render_topics(name: str, entries: list[Entry], directory: Path, warnings: list[str]) -> str:
-    chunks = [f"# {name}"]
+    name = re.sub(r"(?:^|(?<=[ \t]))#+$", lambda match: "\\" + match[0], name.strip())
+    parser = MarkdownIt("commonmark").enable("table")
     environments = {}
-    for group in grouped_entries(entries):
-        chunks.append(f"## {group[0].type or '未分類'}")
-        for entry in group:
-            title = " ".join((entry.title or entry.topic.heading.title).splitlines())
-            chunks.append(f"### {entry.day}｜{title}")
-            chunks.append(f"[元の日報]({relative_url(entry.path, directory)})")
-            if entry.path not in environments:
-                env = {}
-                MarkdownIt("commonmark").parse(entry.source.text, env)
-                environments[entry.path] = env
-            if body := topic_body(entry, directory, warnings, environments[entry.path]):
-                chunks.append(body)
-    return "\n\n".join(chunks) + "\n"
+    topics = []
+    groups = defaultdict(list)
+    for index, entry in enumerate(entries, 1):
+        def warn(message):
+            warnings.append(f"{entry.path}:{entry.topic.heading.span.line}: {message}")
+
+        if entry.path not in environments:
+            env = {}
+            parser.parse(entry.source.text, env)
+            environments[entry.path] = env
+        env = environments[entry.path]
+        title = " ".join((entry.title or entry.topic.heading.title).splitlines())
+        label_tokens = parser.parseInline(" ".join(entry.title.splitlines()), dict(env))[0].children or []
+        display = " ".join(_plain_text(label_tokens).split()) or "（無題）"
+        spans, unsupported = _destination_spans(title, env)
+        if unsupported:
+            warn("Reference or HTML link kept unchanged")
+        for start, end, destination in sorted(spans, reverse=True):
+            if (replacement := _rebase(destination, entry.path, directory, warn)) is not None:
+                if title[start:end].startswith("<"):
+                    replacement = "<" + replacement + ">"
+                title = title[:start] + replacement + title[end:]
+        title = re.sub(r"(?<=[ \t])#+$", lambda match: "\\" + match[0], title.rstrip())
+        type_label = entry.type or UNCATEGORIZED
+        heading = f"## {entry.day}｜{_escape_label(type_label)}｜{title}"
+        body = topic_body(entry, directory, warnings, env)
+        if index < len(entries) and (closing := _closing_fence(parser, body)):
+            body += "\n" + closing
+            warn("Unclosed code fence closed in generated Markdown")
+        topics.append((entry, heading, body))
+        groups[normalize(type_label)].append((index, entry.day, type_label, display))
+
+    occupied = _occupied_ids(parser, "\n\n".join(
+        [f"# {name}", "## 目次", *(chunk for _, title, body in topics for chunk in (title, body))]))
+    namespace = "mdh"
+    version = 1
+    while any(value.startswith(namespace + "-") for value in occupied):
+        version += 1
+        namespace = f"mdh{version}"
+    toc = namespace + "-toc"
+    anchors = [f"{namespace}-topic-{index}" for index in range(1, len(topics) + 1)]
+
+    def anchor(id_):
+        return f'<a id="{id_}" name="{id_}"></a>'
+
+    period = "記録なし"
+    if entries:
+        oldest, newest = entries[-1].day, entries[0].day
+        period = str(newest) if oldest == newest else f"{oldest} ～ {newest}"
+    chunks = [f"# {name}", f"- Topic数：{len(topics)}件\n- 記録期間：{period}", anchor(toc), "## 目次"]
+    expected_toc = []
+    for key in sorted(groups, key=lambda key: (-groups[key][0][1].toordinal(), key)):
+        rows = groups[key]
+        lines = [f"**{_escape_label(rows[0][2])}（{len(rows)}件）**"]
+        for index, day, _, display in rows:
+            target = anchors[index - 1]
+            lines.append(f"- [{day}｜{_escape_label(display)}](#{target})")
+            expected_toc.append(target)
+        chunks.append("\n".join(lines))
+    if not topics:
+        chunks.append("該当なし")
+    for id_, (entry, heading, body) in zip(anchors, topics):
+        chunks.extend((anchor(id_), heading,
+                       f"[元の日報]({relative_url(entry.path, directory)}) ｜ [↑ 目次へ](#{toc})"))
+        if body:
+            chunks.append(body)
+    markdown = "\n\n".join(chunks) + "\n"
+    _validate_navigation(parser, markdown, toc, anchors, [heading for _, heading, _ in topics], expected_toc)
+    return markdown

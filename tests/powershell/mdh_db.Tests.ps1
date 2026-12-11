@@ -4,6 +4,9 @@
 
 Describe 'MDH DB commands' {
     BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
         $script:MDHRoot = Join-Path $TestDrive 'MDH root 日本'
         $script:MDH_CONFIG = [pscustomobject]@{
             paths = [pscustomobject]@{ daily = '人工 日報' }
@@ -17,11 +20,11 @@ Describe 'MDH DB commands' {
             $env:LOCALAPPDATA = $TestDrive
             $root = $script:MDHRoot
             $script:MDH_CONFIG.PSObject.Properties.Remove('db')
-            $first = (Get-MdhDbSettings).Store
+            $first = (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store
             $script:MDHRoot = $root.ToUpperInvariant().Replace('\', '/') + '/'
-            (Get-MdhDbSettings).Store | Should Be $first
+            (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store | Should Be $first
             $script:MDHRoot = $root + ' moved'
-            ((Get-MdhDbSettings).Store -ne $first) | Should Be $true
+            ((Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store -ne $first) | Should Be $true
             (Split-Path -Leaf $first) | Should Match '^[0-9a-f]{64}$'
             (Test-Path -LiteralPath $first) | Should Be $false
         }
@@ -29,7 +32,7 @@ Describe 'MDH DB commands' {
     }
 
     It 'resolves an explicit relative store against the MDH root' {
-        (Get-MdhDbSettings).Store | Should Be (Join-Path $script:MDHRoot '派生 DB')
+        (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store | Should Be (Join-Path $script:MDHRoot '派生 DB')
     }
 
     It 'loads existing commands with a legacy config that has no DB section' {
@@ -75,7 +78,7 @@ Describe 'MDH DB commands' {
         $script:MDH_CONFIG.db.python = 'does not exist.exe'
         $response = md-db -Rebuild -WhatIf
         ($null -eq $response) | Should Be $true
-        (Test-Path -LiteralPath (Get-MdhDbSettings).Store) | Should Be $false
+        (Test-Path -LiteralPath (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store) | Should Be $false
     }
 
     It 'returns code 3 for an invalid explicit Python without falling back' {
@@ -128,17 +131,17 @@ Describe 'MDH DB commands' {
         $messages | Should Match '索引 L10 \| 図書 / 評価'
         $messages | Should Match '索引 L14 \| 整理'
         $messages | Should Match '行番号は索引作成時の位置'
-        $messages | Should Match ([regex]::Escape($relative))
+        $absolute = Join-Path $script:MDHRoot $relative
+        $messages | Should Match ([regex]::Escape($absolute))
         $messages | Should Match '図書'
         $messages | Should Match '整理'
-        $messages | Should Match '1 Topics / 2 matching lines'
+        $messages | Should Match '1 Topic / 2 一致行'
         $messages.Contains('最新の原文') | Should Be $false
         $messages.Contains('contract_version') | Should Be $false
         @($listed | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }).Count | Should Be 0
         ((mdsearch '図書 整理' -DebugInfo 6>&1) -join "`n") | Should Match 'contract_version'
         $LASTEXITCODE | Should Be 0
 
-        $absolute = Join-Path $script:MDHRoot $relative
         $full = @(mdsearch '図書 整理' -List -FullPath 6>&1)
         (($full | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join "`n") |
             Should Match ([regex]::Escape($absolute))
@@ -153,9 +156,9 @@ Describe 'MDH DB commands' {
             [pscustomobject]@{ column = 13; excerpt = '整理' }
         )
         (Format-MdhSearchLine -Line $line -Matches $matches) | Should Be $line
-        $highlighted = Format-MdhSearchLine -Line $line -Matches $matches -Highlight
+        $highlighted = Format-MdhSearchLine -Line $line -Matches $matches -Palette @{ highlight = "$([char]27)[38;2;243;208;147m" }
         foreach ($match in $matches) {
-            $highlighted.Contains("$([char]27)[33m$($match.excerpt)$([char]27)[0m") | Should Be $true
+            $highlighted.Contains("$([char]27)[38;2;243;208;147m$($match.excerpt)$([char]27)[0m") | Should Be $true
         }
         ($highlighted -replace '\x1b\[[0-9;]*m', '') | Should Be $line
     }
@@ -186,10 +189,10 @@ Describe 'MDH DB commands' {
             [pscustomobject]@{ column = 20; excerpt = 'Ä'; term = 'Ä' }
         )
         (Format-MdhSearchLine -Line $line -Matches $matches) | Should Be '📚 SQLite SQL \u001B[2J Ä ä'
-        $colored = Format-MdhSearchLine -Line $line -Matches $matches -Highlight
-        $colored | Should Match ([regex]::Escape("$([char]27)[33mSQLite$([char]27)[0m $([char]27)[33mSQL$([char]27)[0m"))
+        $colored = Format-MdhSearchLine -Line $line -Matches $matches -Palette @{ highlight = "$([char]27)[38;2;243;208;147m" }
+        $colored | Should Match ([regex]::Escape("$([char]27)[38;2;243;208;147mSQLite$([char]27)[0m $([char]27)[38;2;243;208;147mSQL$([char]27)[0m"))
         $colored | Should Not Match ([regex]::Escape("$([char]27)[2J"))
-        $colored | Should Not Match ([regex]::Escape("$([char]27)[33mä"))
+        $colored | Should Not Match ([regex]::Escape("$([char]27)[38;2;243;208;147mä"))
     }
 
     It 'validates extended requests before either source and emits Raw before a terminating error' {
@@ -222,6 +225,65 @@ Describe 'MDH DB commands' {
         Assert-MockCalled Invoke-MdhQuickNotesSearch -Times 0 -Exactly -Scope It
     }
 
+    It 'preserves the existing To and List abbreviations alongside Type and Limit' {
+        Mock Invoke-MdhDbCommand {
+            [pscustomobject]@{
+                contract_version = 1; operation = 'search'; exit_code = 0; diagnostics = @()
+                result = [pscustomobject]@{ hits = @(); incomplete = $false }
+                sent_arguments = $Arguments
+            }
+        } -ParameterFilter { $Operation -eq 'search' -and $Arguments -contains '--query=needle' }
+
+        $legacy = mdsearch needle -T 2026-12-01 -Raw
+        $full = mdsearch needle -To 2026-12-01 -Raw
+        ($legacy.sent_arguments -join ' ') | Should Be ($full.sent_arguments -join ' ')
+        ($legacy.sent_arguments -contains '--to=2026-12-01') | Should Be $true
+        $listed = (mdsearch needle -List 6>&1) -join "`n"
+        $listed | Should Match '一致する日報はありませんでした'
+        ((mdsearch needle -L 6>&1) -join "`n") | Should Be $listed
+        ((mdsearch needle -Li 6>&1) -join "`n") | Should Be $listed
+        $filtered = mdsearch needle -Type Dev -Limit 1 -Raw
+        ($filtered.sent_arguments -contains '--type=Dev') | Should Be $true
+        $filtered.search_window.returned_groups | Should Be 0
+    }
+
+    It 'caps groups and lines while preserving Raw match arrays and coverage' {
+        Mock Invoke-MdhDbCommand {
+            [pscustomobject]@{ contract_version = 1; operation = 'search'; exit_code = 0; diagnostics = @()
+                result = [pscustomobject]@{ incomplete = $false; hits = @(1..25 | ForEach-Object {
+                    [pscustomobject]@{ title = "Topic $_"; day = '2026-12-01'; kind = 'topic'; path = 'sample.md'
+                        status = 'STALE'; matches = @(1..8 | ForEach-Object { [pscustomobject]@{ line = $_; excerpt = 'term' } }) }
+                }) }
+            }
+        } -ParameterFilter { $Operation -eq 'search' -and $Arguments -contains '--query=budget-term' }
+        Mock Invoke-MdhQuickNotesSearch {
+            [pscustomobject]@{ exit_code = 0; diagnostics = @(); result = [pscustomobject]@{
+                files_scanned = 4; files_matched = 1; matching_lines = 1; incomplete = $false
+                hits = @([pscustomobject]@{ path = 'sample.md'; matches = @([pscustomobject]@{ line = 1 }) })
+            } }
+        } -ParameterFilter { $Query -eq 'budget-term' }
+        $default = (mdsearch budget-term 6>&1) -join "`n"
+        $default | Should Match '総一致 25 / 返却 20 / 省略 5'
+        $default | Should Match 'ほか 3 一致行を省略'
+        $default | Should Not Match '索引 L6'
+        ((mdsearch budget-term -Limit 0 6>&1) -join "`n") | Should Match '返却 25 / 省略 0'
+        $ordinary = mdsearch budget-term -Raw
+        $ordinary.result.hits.Count | Should Be 25
+        $ordinary.result.hits[0].matches.Count | Should Be 8
+        ($null -eq $ordinary.search_window) | Should Be $true
+        $limited = mdsearch budget-term -Scope All -Limit 1 -Raw
+        $limited.search_window.total_groups | Should Be 26
+        $limited.search_window.total_matching_lines | Should Be 201
+        $limited.sources.daily.response.result.hits.Count | Should Be 1
+        $limited.sources.daily.response.result.hits[0].matches.Count | Should Be 8
+        $limited.sources.quicknotes.result.hits.Count | Should Be 0
+        $limited.sources.quicknotes.result.files_matched | Should Be 0
+        $limited.sources.quicknotes.result.matching_lines | Should Be 0
+        $limited.sources.quicknotes.result.files_scanned | Should Be 4
+        (mdsearch budget-term -Scope All -Limit 0 -Raw).search_window.returned_groups | Should Be 26
+        (mdsearch budget-term -Scope All -Limit -1 -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+    }
+
     It 'searches notes without a DB and isolates success, partial failure and total failure' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
         $script:MDHRoot = Join-Path $TestDrive 'isolated cross-source search'
         $notes = Join-Path $TestDrive "外部 Notes O'Brien"
@@ -230,7 +292,7 @@ Describe 'MDH DB commands' {
         $note = Join-Path $notes 'Ideas.md'
         [IO.File]::WriteAllLines($note, @('# Ideas', 'SQL', 'index'))
         $before = (Get-FileHash -LiteralPath $note).Hash
-        $store = (Get-MdhDbSettings).Store
+        $store = (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Store
         $script:MDH_CONFIG.db.store_dir = '\\invalid\store'
         $quick = @(mdsearch 'SQL index' -Scope QuickNotes -Raw -DebugInfo 6>$null)
         $quick.Count | Should Be 1
@@ -246,12 +308,12 @@ Describe 'MDH DB commands' {
         $partial.sources.quicknotes.result.files_matched | Should Be 1
         $LASTEXITCODE | Should Be 1
         $display = (mdsearch 'SQL index' -Scope All -ErrorAction SilentlyContinue 6>&1) -join [Environment]::NewLine
-        $display | Should Match '===== DAILY =====[\s\S]*検索失敗[\s\S]*===== QUICKNOTES ====='
+        $display | Should Match 'DAILY[\s\S]*検索失敗[\s\S]*QUICKNOTES'
         $display | Should Match ([regex]::Escape($note))
         $display | Should Match '部分失敗'
         $display | Should Not Match ([string][char]27)
 
-        $daily = Join-Path (Get-MdhDbSettings).Daily '2026/2026-11/2026-11-22.md'
+        $daily = Join-Path (Get-MdhDbSettings -Context (Get-MdhConfigContext)).Daily '2026/2026-11/2026-11-22.md'
         $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $daily)
         [IO.File]::WriteAllLines($daily, @('# ✅ やったこと', '', '## SQL', 'index'))
         (md-db -Rebuild -Confirm:$false).exit_code | Should Be 0
@@ -266,7 +328,7 @@ Describe 'MDH DB commands' {
         $all.sources.daily.response.result.hits.Count | Should Be 1
         $all.sources.quicknotes.result.files_matched | Should Be 1
         $both = (mdsearch 'SQL index' -Scope All -From '2026-11-22' -FullPath -List 6>&1) -join [Environment]::NewLine
-        $both | Should Match '2 Groups / 4 matching lines'
+        $both | Should Match '2 グループ / 4 一致行'
         $both | Should Match 'QuickNotesには日付制限を適用しません'
         [IO.File]::WriteAllText($note, 'note-only')
         $noCrossSource = mdsearch 'SQL note-only' -Scope All -Raw
@@ -305,9 +367,9 @@ Describe 'MDH DB commands' {
             [pscustomobject]@{ kind='preamble'; group_start=0; day='2026-11-18'; title=''; path=$relative;
                 status='CURRENT'; snapshot_hash='indexed'; matches=@($second) }
         ) }
-        $display = (Write-MdhSearchList -Query search -Result $result 6>&1) -join [Environment]::NewLine
+        $display = (Write-MdhSearchList -Context (Get-MdhConfigContext) -Query search -Result $result 6>&1) -join [Environment]::NewLine
         ([regex]::Matches($display, '2026-11-18 \| Same')).Count | Should Be 2
-        $display | Should Match '3 Groups \(2 Topics\) / 4 matching lines'
+        $display | Should Match '3 グループ \(2 Topic\) / 4 一致行'
         $display | Should Match '索引 L2[\s\S]+索引 L12'
         $display | Should Match ([regex]::Escape($first.excerpt))
         $display | Should Match '前文'
@@ -315,7 +377,7 @@ Describe 'MDH DB commands' {
     }
 
     It 'runs all commands through Python and preserves a partial sync result' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
-        $settings = Get-MdhDbSettings
+        $settings = Get-MdhDbSettings -Context (Get-MdhConfigContext)
         $path = Join-Path $settings.Daily '2026/2026-11/2026-11-22.md'
         New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
         $fixture = Join-Path $PSScriptRoot '../python/mdh_db/fixtures/new_daily_crlf.md'
@@ -380,6 +442,128 @@ Describe 'MDH DB commands' {
 }
 
 Describe 'MDH DB end-to-end from the production loader' {
+    It 'returns Related independently of direct limits and preserves both search scopes and sources' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
+        $root = Join-Path $TestDrive 'Related'
+        $scripts = Join-Path $root '40_scripts'
+        $settings = Join-Path $root '50_settings'
+        $month = Join-Path $root 'dailies/2026/2026-11'
+        $notes = Join-Path $root 'notes'
+        $package = Join-Path $scripts 'py_scripts/mdh_db'
+        $null = New-Item -ItemType Directory -Path $settings, $month, $notes, $package -Force
+        Copy-Item (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts') -Destination $scripts -Recurse
+        Copy-Item (Join-Path $PSScriptRoot '../../40_scripts/py_scripts/mdh_db/*.*') -Destination $package
+        $config = @{
+            paths = @{ MDH_root = ''; daily = 'dailies'; quicknotes = 'notes' }
+            db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE; store_dir = 'index' }
+            categories = @{ '未分類' = @{ concepts = @{
+                '架空技術' = @{ keywords = @('probe', '計測') }
+                '計測' = @{ keywords = @('probe', '計測器') }
+            } } }
+        }
+        $configPath = Join-Path $settings 'config.json'
+        $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
+        . (Join-Path $scripts 'pwsh_scripts/mdh.ps1')
+        $daily = Join-Path $month '2026-11-22.md'
+        $note = Join-Path $notes 'example.md'
+        $aggregate = Join-Path $root 'aggregate.md'
+        $direct = (1..22 | ForEach-Object { "## [Dev] 架空技術 D$_`nprobe`n" }) -join ''
+        $related = (1..12 | ForEach-Object { "## [Dev] 架空技術 計測 R$_`n本文`n" }) -join ''
+        [IO.File]::WriteAllText($daily, "# ✅ やったこと`n" + $direct + $related)
+        [IO.File]::WriteAllText($note, "probe`n")
+        [IO.File]::WriteAllText($aggregate, "# sample`n")
+        (md-db -Rebuild -Confirm:$false).exit_code | Should Be 0
+        $protected = @($daily, $note, $aggregate, $configPath) + @(
+            (Get-ChildItem (Join-Path $root 'index') -File -Recurse).FullName)
+        $before = (Get-FileHash -LiteralPath $protected).Hash -join ','
+
+        $plain = mdsearch probe -R
+        $plain.result.hits.Count | Should Be 22
+        ($plain.result.PSObject.Properties.Name -contains 'related') | Should Be $false
+        $disabled = mdsearch probe -Related:$false -Raw
+        ($disabled | ConvertTo-Json -Depth 25 -Compress) | Should Be ($plain | ConvertTo-Json -Depth 25 -Compress)
+        $raw = mdsearch probe -Related -Raw
+        $raw.contract_version | Should Be 1
+        $raw.result.related.hits.Count | Should Be 12
+        $raw.result.related.hits[0].start_line | Should Be 46
+        $raw.result.related.hits[0].reasons.Count | Should Be 2
+        $raw.result.related.hits[11].title | Should Match ' R12$'
+        $limited = mdsearch probe -Related -Raw -Limit 1
+        $limited.result.hits.Count | Should Be 1
+        $limited.result.related.returned_groups | Should Be 12
+        $limited.result.related.omitted_groups | Should Be 0
+        (mdsearch probe -Related -Raw -Limit 0).result.hits.Count | Should Be 22
+        foreach ($limit in @(@{}, @{ Limit = 1 }, @{ Limit = 0 })) {
+            $listing = @(mdsearch probe -Related @limit 6>&1) -join "`n"
+            $listing | Should Match '12 Topic / 表示 10 / 省略 2'
+            $listing | Should Match 'ほか1件'
+            $listing | Should Match ([regex]::Escape("${daily}:46"))
+            $listing | Should Not Match ' R11\b'
+        }
+        $conditionListing = @(mdsearch -Type Dev -Limit 1 6>&1) -join [Environment]::NewLine
+        $conditionListing | Should Match ([regex]::Escape($daily + ':2'))
+        $allListing = @(mdsearch probe -Related -Scope All -Limit 0 6>&1) -join [Environment]::NewLine
+        $allListing | Should Match ([regex]::Escape($daily + ':3'))
+        $allListing | Should Match ([regex]::Escape($daily + ':46'))
+        $allListing | Should Match ([regex]::Escape($note))
+        $notesListing = @(mdsearch probe -Scope QuickNotes 6>&1) -join [Environment]::NewLine
+        $notesListing | Should Match ([regex]::Escape($note))
+        $all = mdsearch probe -Related -Scope All -Raw -Limit 0
+        $all.search_contract_version | Should Be 1
+        $all.sources.daily.response.result.related.hits.Count | Should Be 12
+        $all.sources.daily.response.result.related.hits[0].path | Should Be '2026/2026-11/2026-11-22.md'
+        $all.sources.quicknotes.result.hits[0].path | Should Be 'example.md'
+        $all.sources.quicknotes.result.hits.Count | Should Be 1
+        $all.search_window.total_groups | Should Be 23
+        ($all.PSObject.Properties.Name -contains 'related') | Should Be $false
+        $classified = mdsearch probe -Related -Concept '架空技術' -Raw
+        $classified.result.related.hits[0].reasons.Count | Should Be 1
+        $classified.result.related.hits[0].reasons[0].concept | Should Be '架空技術'
+        (mdsearch -Related -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        (mdsearch '　' -Related -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        (mdsearch "x`0y" -Related -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        (mdsearch probe -Related -Scope QuickNotes -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        $inputText = 'mdsearch probe -Rela'
+        $completion = [Management.Automation.CommandCompletion]::CompleteInput($inputText, $inputText.Length, $null)
+        ($completion.CompletionMatches.CompletionText -contains '-Related') | Should Be $true
+        ((Get-FileHash -LiteralPath $protected).Hash -join ',') | Should Be $before
+
+        [IO.File]::AppendAllText($daily, "変更`n")
+        $listing = @(mdsearch probe -Related -FullPath -Limit 1 6>&1) -join "`n"
+        $listing | Should Match '索引 L46 / 原文未確認'
+        $listing | Should Not Match ([regex]::Escape("${daily}:46"))
+
+        [IO.File]::Delete($daily)
+        $missing = @(mdsearch probe -Related -Limit 1 6>&1) -join [Environment]::NewLine
+        $missing | Should Match '索引 L46 / 原文未確認'
+        $missing | Should Not Match ([regex]::Escape($daily + ':46'))
+        [IO.File]::WriteAllText($daily, "# invalid Daily`n")
+        (md-db -Sync -WarningAction SilentlyContinue).exit_code | Should Be 1
+        $stale = mdsearch probe -Related -Scope All -IncludeStale -Raw
+        $stale.status | Should Be 'success'
+        $stale.sources.daily.response.result.related.hits[0].status | Should Be 'STALE'
+        $listing = @(mdsearch probe -Related -IncludeStale -Limit 1 6>&1) -join "`n"
+        $listing | Should Match '索引 L46 / STALE'
+        $incomplete = mdsearch probe -Related -Scope All -Raw -WarningAction SilentlyContinue
+        $incomplete.sources.daily.response.result.incomplete | Should Be $true
+        $incomplete.sources.daily.response.result.related.hits.Count | Should Be 0
+        $pointer = Join-Path $root 'index/active'
+        $pointerBytes = [IO.File]::ReadAllBytes($pointer)
+        [IO.File]::WriteAllText($pointer, 'broken')
+        $partial = mdsearch probe -Related -Scope All -Raw -ErrorAction SilentlyContinue
+        $partial.status | Should Be 'partial'
+        $partial.sources.daily.response.result | Should Be $null
+        $partial.sources.quicknotes.result.hits.Count | Should Be 1
+        [IO.File]::WriteAllBytes($pointer, $pointerBytes)
+
+        $config.categories = 'invalid'
+        $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
+        (mdsearch probe -Raw).exit_code | Should Be 0
+        $invalid = mdsearch probe -Related -Scope All -Raw -ErrorAction SilentlyContinue
+        $invalid.exit_code | Should Be 2
+        $invalid.diagnostics[0].code | Should Be 'INVALID_CONCEPT_CONFIG'
+        $invalid.sources.daily.response.result | Should Be $null
+    }
+
     It 'protects sources, holds deletions, switches readers and recovers through a separate store' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
         $root = Join-Path $TestDrive '統合 リポジトリ'
         $scripts = Join-Path $root '40_scripts'
@@ -392,9 +576,10 @@ Describe 'MDH DB end-to-end from the production loader' {
         $config = @{
             paths = @{ MDH_root = ''; daily = '人工 日報' }
             db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE; store_dir = '隔離 ストア' }
+            categories = @{ '未分類' = @{ concepts = @{ '図書の管理' = @{ keywords = @('図書A') } } } }
         }
         $configPath = Join-Path $settings 'config.json'
-        $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
+        $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
         $loader = Join-Path $scripts 'pwsh_scripts/mdh.ps1'
         . $loader
 
@@ -416,6 +601,18 @@ Describe 'MDH DB end-to-end from the production loader' {
         (Test-Path -LiteralPath $store) | Should Be $false
         (md-db -Rebuild -Confirm:$false).result.indexed | Should Be 3
         (mdsearch '図書A　貸出集計' -Raw).result.hits.Count | Should Be 3
+        $byConcept = mdsearch -Concept '図書の管理' -Scope All -Limit 1 -Raw
+        $byConcept.status | Should Be 'success'
+        $byConcept.search_window.total_groups | Should Be 6
+        $byConcept.sources.daily.response.result.hits[0].start_line | Should BeGreaterThan 0
+        $byConcept.sources.daily.response.result.hits[0].matches.Count | Should Be 0
+        $byConcept.excluded_sources[0].source | Should Be 'quicknotes'
+        (mdsearch -Concept '未登録' -Scope All -Raw -ErrorAction SilentlyContinue).diagnostics[0].code | Should Be 'UNKNOWN_CONCEPT'
+        (mdsearch -Type Dev -Scope QuickNotes -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        (mdsearch -Limit 20 -Raw -ErrorAction SilentlyContinue).exit_code | Should Be 2
+        $inputText = 'mdsearch -Concept 図書'
+        $expanded = [Management.Automation.CommandCompletion]::CompleteInput($inputText, $inputText.Length, $null)
+        $expanded.CompletionMatches.ListItemText | Should Match '図書の管理'
         (mdsearch '該当しない言葉' -Raw).result.incomplete | Should Be $false
         (mdsearch '該当しない言葉' -Raw).result.hits.Count | Should Be 0
 
@@ -513,7 +710,6 @@ Describe 'MDH DB end-to-end from the production loader' {
 
         $config.db.store_dir = '復旧 ストア'
         $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
-        . $loader
         (md-db -Rebuild -Confirm:$false).result.indexed | Should Be 4
         (md-db -Status).result.counts.CURRENT | Should Be 4
         [IO.File]::ReadAllText($pointer) | Should Be 'broken'
@@ -521,10 +717,12 @@ Describe 'MDH DB end-to-end from the production loader' {
         (Get-FileHash -LiteralPath $first).Hash | Should Be $editedHash
         (Get-FileHash -LiteralPath $days[1]).Hash | Should Be $untouched
 
-        $script:MDH_CONFIG.db.store_dir = 42
+        $config.db.store_dir = 42
+        $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
         (md-db -Status -ErrorAction SilentlyContinue).exit_code | Should Be 2
-        $script:MDH_CONFIG.db.store_dir = '復旧 ストア'
-        $script:MDH_CONFIG.db.python = '存在しない python.exe'
+        $config.db.store_dir = '復旧 ストア'
+        $config.db.python = '存在しない python.exe'
+        $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
         (md-db -Status -ErrorAction SilentlyContinue).exit_code | Should Be 3
     }
 }

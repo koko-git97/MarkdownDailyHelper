@@ -4,12 +4,13 @@
 MDHは、Windows向けのMarkdownベースの日報・TODO・知識管理ツールです。
 日々の記録を残すだけでなく、蓄積した情報を検索し、必要な形に再構成して活用することを目指しています。
 
-## v2.3.0の主な変更
+## v3.0.0-rc.1（Pre-release）
 
-- 親と子孫がすべて完了した階層TODOを、補足ごと日報に記録できます。
-- Classic Outlookの予定を、設定で有効にすると日報へ反映できます。
-- `mdopen` で手入力のQuickLinksを確認・起動できます。
-- `mdstart -Profile` で起動処理の時間を確認できます。
+この版は、正式版の前に実利用で確認するための候補版です。[導入・更新と確認範囲](30_docs/user/01_getting-started.md)を確認してから試用してください。
+
+- `mdrun` でConcept集約、月次・週次レポートを生成できます。従来の `mdreverse` は `mdrun` に置き換わりました。
+- `mdsearch` で条件検索と関連Topic探索を行えます。
+- `mdcopy` でコピーしたMarkdownを貼り付け用の書式付きデータに変換できます。
 
 ## なぜMDHを作ったのか
 学生時代、私はUbuntu × tmux × Emacsという環境で、ExcelやWordに極力頼らず研究活動を行っていました。いわゆるEmacs信者です、、、
@@ -60,9 +61,9 @@ OneNoteと同じものを作るのではなく、OneNoteとは異なる魅力を
 | `mdstart`    | 日報・TODO・DB処理の一括実行       |
 | `md-db`      | SQLite索引の状態確認・同期・再構築 |
 | `mdsearch`   | 日報・QuickNotesの検索             |
-| `mdreverse`  | 日報からテーマに関連する情報を集約 |
-| `mdrun`      | 設定したConceptに基づく日報の集約  |
+| `mdrun`      | Concept・Categoryで日報を集約  |
 | `mdversion`  | 製品バージョンの確認               |
+| `mdcopy`     | コピー済みMarkdownを書式付き貼り付け用に変換 |
 | `mdlist`     | 有効設定・Concept・Typeの確認      |
 | `mdhelp`     | コマンドのヘルプ表示               |
 
@@ -107,3 +108,5 @@ python -B -m unittest discover -s tests/python/mdh_db
 ```
 
 ライセンスは[MIT](LICENSE)です。
+
+`mdrun -Monthly` と `mdrun -Weekly` で、日報から月次・週次レポートを生成できます。v3.0.0ではConceptの保存先も変わります。旧ファイルを保持したまま `mdrun` で新しい `Concept/index.md` を再生成できます。

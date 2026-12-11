@@ -1,23 +1,23 @@
 # todo.md の設定パスを解決し、絶対パスを取得する。
 function Get-MdhTodoPath {
     [CmdletBinding()]
-    param()
+    param($Context)
 
-    if (-not $script:MDH_CONFIG -or -not $script:MDH_CONFIG.todo) {
+    if (-not $Context.Config -or -not $Context.Config.todo) {
         throw 'config.todo が初期化されていません。MDH の初期化を実行してください。'
     }
 
-    $mdhRoot = if (-not [string]::IsNullOrWhiteSpace([string]$script:MDHRoot)) {
-        [System.IO.Path]::GetFullPath([string]$script:MDHRoot)
+    $mdhRoot = if (-not [string]::IsNullOrWhiteSpace([string]$Context.Root)) {
+        [System.IO.Path]::GetFullPath([string]$Context.Root)
     }
-    elseif (-not [string]::IsNullOrWhiteSpace([string]$script:MDH_CONFIG.paths.MDH_root)) {
-        [System.IO.Path]::GetFullPath([string]$script:MDH_CONFIG.paths.MDH_root)
+    elseif (-not [string]::IsNullOrWhiteSpace([string]$Context.Config.paths.MDH_root)) {
+        [System.IO.Path]::GetFullPath([string]$Context.Config.paths.MDH_root)
     }
     else {
         throw 'MDH のルートパスが初期化されていません。'
     }
 
-    $todoFile = [string]$script:MDH_CONFIG.todo.file
+    $todoFile = [string]$Context.Config.todo.file
     if ([string]::IsNullOrWhiteSpace($todoFile)) {
         $todoFile = '{quicknotes}\00_TODO.md'
     }
@@ -25,11 +25,11 @@ function Get-MdhTodoPath {
     $pathValues = @{
         MDH_root = $mdhRoot
     }
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:MDH_CONFIG.paths.quicknotes)) {
-        $pathValues.quicknotes = [string]$script:MDH_CONFIG.paths.quicknotes
+    if (-not [string]::IsNullOrWhiteSpace([string]$Context.Config.paths.quicknotes)) {
+        $pathValues.quicknotes = [string]$Context.Config.paths.quicknotes
     }
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:MDH_CONFIG.paths.daily)) {
-        $pathValues.daily = [string]$script:MDH_CONFIG.paths.daily
+    if (-not [string]::IsNullOrWhiteSpace([string]$Context.Config.paths.daily)) {
+        $pathValues.daily = [string]$Context.Config.paths.daily
     }
 
     $resolved = Expand-MdhPathPlaceholders -Value $todoFile -PathValues $pathValues -Setting 'todo.file'
@@ -44,19 +44,19 @@ function Get-MdhTodoPath {
 # ルーティンファイルの設定パスを絶対パスに解決する。
 function Get-MdhTodoRoutinePath {
     [CmdletBinding()]
-    param()
+    param($Context)
 
-    $mdhRoot = if (-not [string]::IsNullOrWhiteSpace([string]$script:MDHRoot)) {
-        [System.IO.Path]::GetFullPath([string]$script:MDHRoot)
+    $mdhRoot = if (-not [string]::IsNullOrWhiteSpace([string]$Context.Root)) {
+        [System.IO.Path]::GetFullPath([string]$Context.Root)
     }
-    elseif (-not [string]::IsNullOrWhiteSpace([string]$script:MDH_CONFIG.paths.MDH_root)) {
-        [System.IO.Path]::GetFullPath([string]$script:MDH_CONFIG.paths.MDH_root)
+    elseif (-not [string]::IsNullOrWhiteSpace([string]$Context.Config.paths.MDH_root)) {
+        [System.IO.Path]::GetFullPath([string]$Context.Config.paths.MDH_root)
     }
     else {
         throw 'MDH のルートパスが初期化されていません。'
     }
 
-    $routineFile = [string]$script:MDH_CONFIG.todo.routine_file
+    $routineFile = [string]$Context.Config.todo.routine_file
     if ([string]::IsNullOrWhiteSpace($routineFile)) {
         $routineFile = '50_settings\templates\TodoRoutine.md'
     }
@@ -133,14 +133,14 @@ function ConvertFrom-MdhTodoCheckbox {
 # ルーティン定義ファイルからタスク一覧を取得する。
 function Get-MdhTodoRoutineTasks {
     [CmdletBinding()]
-    param()
+    param($Context)
 
-    $legacyRoutines = $script:MDH_CONFIG.todo.PSObject.Properties['routines']
+    $legacyRoutines = $Context.Config.todo.PSObject.Properties['routines']
     if ($legacyRoutines -and @($legacyRoutines.Value).Count -gt 0) {
         Write-Warning 'config.todo.routines は使われません。項目を routine_file のMarkdownファイルへ移してください。'
     }
 
-    $routinePath = Get-MdhTodoRoutinePath
+    $routinePath = Get-MdhTodoRoutinePath -Context $Context
     if (-not (Test-Path -LiteralPath $routinePath -PathType Leaf)) {
         Write-Warning "ルーティンファイルがありません。ルーティンの反映をスキップします: $routinePath"
         return @()
@@ -157,10 +157,11 @@ function Get-MdhLatestTodoDaily {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$BeforeOrOnDate
+        [string]$BeforeOrOnDate,
+        $Context
     )
 
-    $latestDate = @(Get-MdhExistingDailyDates |
+    $latestDate = @(Get-MdhExistingDailyDates -Context $Context |
         Where-Object { $_ -le $BeforeOrOnDate } |
         Sort-Object -Descending |
         Select-Object -First 1)
@@ -172,7 +173,7 @@ function Get-MdhLatestTodoDaily {
     $dateText = [string]$latestDate[0]
     return [pscustomobject]@{
         DateText = $dateText
-        Path     = Get-MdhDailyPath -DateText $dateText
+        Path     = Get-MdhDailyPath -Context $Context -DateText $dateText
     }
 }
 
@@ -675,23 +676,36 @@ function Get-MdhTodoInitialContent {
     ) -join $newline
 }
 
+function Format-MdhTodoCounts {
+    param($Result)
+
+    $parts = @(
+        if ($null -ne $Result.RoutineAdded) { "ルーティン追加 $($Result.RoutineAdded) 件" }
+        if ($null -ne $Result.ArchivedCount) { "新規転記 $($Result.ArchivedCount) 件" }
+        if ($null -ne $Result.HeldCount) { "チェック保持 $($Result.HeldCount) 件" }
+    )
+    $parts -join '、'
+}
+
 # ルーティンの反映、完了タスクの日報記録、Quick Linksの更新を行い、todo.mdを開く。
 function Update-MdhTodo {
     [CmdletBinding()]
     param(
         [string]$DateText,
         [switch]$NoOpen,
-        [switch]$RequireArchive
+        [switch]$RequireArchive,
+        [ref]$SummaryForStartup,
+        $Context
     )
 
-    $todoPath = Get-MdhTodoPath
+    $todoPath = Get-MdhTodoPath -Context $Context
     Write-Verbose "TODO の保存先を確認: $todoPath"
-    $routinePath = Get-MdhTodoRoutinePath
+    $routinePath = Get-MdhTodoRoutinePath -Context $Context
     if ($todoPath -ieq $routinePath) {
         throw "todo.file と todo.routine_file に同じファイルは指定できません: $todoPath"
     }
 
-    $dailyRoot = Get-MdhDailyRoot
+    $dailyRoot = Get-MdhDailyRoot -Context $Context
     $dailyPrefix = [System.IO.Path]::GetFullPath($dailyRoot).TrimEnd('\') + '\'
     if ($todoPath.StartsWith($dailyPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "todo.file を日報保存先の配下には配置できません: $todoPath"
@@ -715,7 +729,7 @@ function Update-MdhTodo {
     if (-not $todayText) {
         $todayText = (Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
     }
-    $latestDaily = Get-MdhLatestTodoDaily -BeforeOrOnDate $todayText
+    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $todayText
     $recordedRoutineTasks = @()
 
     if ($latestDaily) {
@@ -726,7 +740,7 @@ function Update-MdhTodo {
     }
 
     $routineAdded = 0
-    $routineTasks = @(Get-MdhTodoRoutineTasks)
+    $routineTasks = @(Get-MdhTodoRoutineTasks -Context $Context -WarningVariable routineReadWarnings)
     $todoContent = Update-MdhTodoRoutineSection `
         -Content $todoContent `
         -RoutineTasks $routineTasks `
@@ -735,9 +749,13 @@ function Update-MdhTodo {
     $archivedCount = 0
     $archiveSucceeded = $true
     $completedTasks = @(Get-MdhTodoCompletedTasks -Content $todoContent)
+    # A null count remains unconfirmed until the corresponding operation finishes.
+    $result = [pscustomobject]@{ RoutineAdded = $null; ArchivedCount = $null; HeldCount = $null }
+    if ($null -ne $SummaryForStartup) { $SummaryForStartup.Value = $result }
     if ($completedTasks.Count -gt 0) {
         if (-not $latestDaily) {
             $archiveSucceeded = $false
+            $result.HeldCount = $completedTasks.Count
             Write-Warning "日報がないため完了タスクを記録できません。チェックを保持します（$($completedTasks.Count)件）。日報を用意して再実行してください。"
         }
         else {
@@ -747,12 +765,15 @@ function Update-MdhTodo {
                 -Tasks $completedTasks -ArchivedCount ([ref]$archivedCount)
             $archiveSucceeded = $dailyResult.Succeeded
             if ($archiveSucceeded) {
+                $result.ArchivedCount = $archivedCount
                 $todoContent = Remove-MdhTodoCompletedTasks `
                     -Content $todoContent `
                     -Tasks $completedTasks
             }
             else {
-                Write-Host "todo | 転記を保留（チェック保持 $($completedTasks.Count) 件） | $todoPath。日報の `"## done`" と警告を確認してください。"
+                $held = "転記を保留（チェック保持 $($completedTasks.Count) 件）"
+                $result.HeldCount = $completedTasks.Count
+                if ($null -eq $SummaryForStartup) { Write-MdhCliStatus WARN "todo | $held | $todoPath。日報の `"## done`" と警告を確認してください。" (Get-MdhCliPalette) }
                 if ($RequireArchive) { throw '完了タスクを日報に記録できなかったため、チェックを保持しました。' }
                 if (-not $NoOpen) { Open-IfExist -Path $todoPath }
                 return
@@ -768,13 +789,18 @@ function Update-MdhTodo {
             -ExpectedHash $todoFile.Hash
     }
 
-    Update-MdhQuickLinks -Path $todoPath -DateText $todayText -WarningVariable linkWarnings
+    $result.RoutineAdded = $routineAdded
+    if ($archiveSucceeded) { $result.ArchivedCount = $archivedCount }
+    Update-MdhQuickLinks -Context $Context -Path $todoPath -DateText $todayText -WarningVariable linkWarnings
     if ($RequireArchive -and -not $archiveSucceeded) {
         throw '完了タスクを日報に記録できなかったため、チェックを保持しました。'
     }
-    $status = if ($archiveSucceeded -and -not ($routineWarnings -or $linkWarnings)) { '処理完了' } else { '警告付き完了' }
-    $processed = if ($archiveSucceeded) { "新規転記 $archivedCount 件" } else { "チェック保持 $($completedTasks.Count) 件" }
-    Write-Host "todo | $status | ルーティン追加 $routineAdded 件、$processed | $todoPath"
+    $warned = -not $archiveSucceeded -or $routineReadWarnings -or $routineWarnings -or $linkWarnings
+    $status = if ($warned) { '警告付き完了' } else { '処理完了' }
+    if ($null -eq $SummaryForStartup) {
+        $state = if ($warned) { 'WARN' } else { 'OK' }
+        Write-MdhCliStatus $state "todo | $status | $(Format-MdhTodoCounts $result) | $todoPath" (Get-MdhCliPalette)
+    }
     if (-not $NoOpen) {
         Open-IfExist -Path $todoPath
     }
@@ -794,5 +820,6 @@ function todo {
     [CmdletBinding()]
     param()
 
-    Update-MdhTodo
+    $Context = Get-MdhConfigContext
+    Update-MdhTodo -Context $Context
 }

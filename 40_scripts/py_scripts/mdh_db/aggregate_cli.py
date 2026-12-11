@@ -1,6 +1,9 @@
-"""Versioned JSON CLI for mdreverse and mdrun."""
+"""Versioned JSON CLI for aggregate operations."""
 
 from collections import defaultdict
+from argparse import ArgumentTypeError
+from datetime import date
+from hashlib import sha256
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -14,16 +17,41 @@ class InputError(ValueError):
     pass
 
 
+class ConfigChanged(ValueError):
+    pass
+
+
+def _config_hash(value):
+    if not re.fullmatch(r"[0-9A-Fa-f]{64}", value):
+        raise ArgumentTypeError("Expected Config hash must be 64 hexadecimal digits")
+    return value.lower()
+
+
+def _config_snapshot(path, expected_hash):
+    data = path.read_bytes()
+    if expected_hash is not None and sha256(data).hexdigest() != expected_hash:
+        raise ConfigChanged("Configuration changed; run the command again")
+    return data
+
+
 def _arguments(argv):
     parser = Arguments(add_help=False)
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("environment", add_help=False)
-    for operation in ("reverse", "run"):
+    for operation in ("reverse", "run", "monthly", "weekly"):
         command = commands.add_parser(operation, add_help=False)
         for key in ("config", "daily-root", "aggregate-root", "cwd"):
             command.add_argument(f"--{key}", type=_absolute, required=True)
         for key in ("quicknotes-root", "todo-file"):
             command.add_argument(f"--{key}", type=_absolute)
+        if operation in ("monthly", "weekly"):
+            period = command.add_mutually_exclusive_group()
+            period.add_argument("--period")
+            period.add_argument("--previous", action="store_true")
+            command.add_argument("--today")
+        else:
+            command.add_argument("--category")
+        command.add_argument("--expected-config-hash", type=_config_hash)
         if operation == "reverse":
             command.add_argument("--concept", required=True)
             command.add_argument("--type")
@@ -42,9 +70,10 @@ def _check_environment():
     import mdurl
 
 
-def _target(path, args, root, *, export=False):
+def _target(path, args, root, *, export=False, validate_config=None):
     from .aggregate import AggregateError
-    from .aggregate_output import OutputDirectory, _check_spelling, _location, _physically_within, _resolve, safe_path
+    from .aggregate_output import (OutputDirectory, _check_spelling, _location, _physically_within, _resolve,
+                                   assert_output_spelling, safe_path)
 
     _check_spelling(path)
     if not export:
@@ -76,12 +105,16 @@ def _target(path, args, root, *, export=False):
                                  f"aggregate root: {aggregate}; choose an unprotected destination")
 
     def validate():
+        if validate_config is not None:
+            validate_config()
         if not export:
             root.check(bind=True)
         directory.check()
         if safe_path(candidate, allow_volume=True) != target:
             raise AggregateError(f"Output path changed: {path} -> {target}")
         check_protection()
+        if not export:
+            assert_output_spelling(path, root.logical)
 
     validate()
     return target, validate
@@ -110,9 +143,54 @@ def _single_line(value):
     return " ".join(value.splitlines())
 
 
+def _validate_config(path, expected_hash):
+    try:
+        _config_snapshot(path, expected_hash)
+    except OSError as error:
+        raise ConfigChanged(f"Cannot verify configuration before saving; run the command again: {error}") from error
+
+
+def _execute_period(args, report):
+    from .aggregate import decode_config, read_concepts
+    from .aggregate_output import OutputDirectory, generated_bytes, publish
+    from .period import _date, collect_period, resolve_period
+    from .period_markdown import render_period
+
+    try:
+        today = date.today() if args.today is None else _date(args.today)
+        period = resolve_period(args.operation, args.period, args.previous, today)
+    except ValueError as error:
+        raise InputError(str(error)) from error
+    try:
+        snapshot = _config_snapshot(args.config, args.expected_config_hash)
+        concepts = read_concepts(decode_config(snapshot.decode("utf-8-sig")))
+    except (OSError, ValueError) as error:
+        raise InputError(f"{args.config}: {error}") from error
+
+    collected = collect_period(args.daily_root, period, concepts)
+    root = OutputDirectory(args.aggregate_root, args.aggregate_root)
+    path = args.aggregate_root / period.kind.capitalize() / f"{period.key}.md"
+    expected_hash = sha256(snapshot).hexdigest()
+
+    def validate_config():
+        _validate_config(args.config, expected_hash)
+
+    target, validate = _target(path, args, root, validate_config=validate_config)
+    body = render_period(collected, target.parent)
+    changed = publish(target, generated_bytes(body, period.kind, period=period.key), validate=validate)
+    report.update(
+        period={"kind": period.kind, "key": period.key, "start": period.start.isoformat(),
+                "end_exclusive": period.end_exclusive.isoformat()},
+        recorded_days=len(collected.days), topic_count=collected.topic_count,
+        completion_count=collected.completion_count, path=str(target), changed=changed,
+        warnings=list(collected.warnings),
+    )
+    return 0
+
+
 def _execute(args, report, issues):
-    from .aggregate import (AggregateError, Concept, collect_entries, conflicts, decode_config, insert_concept,
-                            output_parts, read_concepts, select_entries)
+    from .aggregate import (UNCATEGORIZED, AggregateError, Concept, collect_entries, conflicts, decode_config,
+                            insert_concept, normalize, output_parts, read_categories, read_concepts, select_entries)
     from .aggregate_markdown import render_topics
     from .aggregate_output import OutputDirectory, generated_bytes, publish
 
@@ -120,24 +198,41 @@ def _execute(args, report, issues):
     if reverse and (not args.concept.strip() or (args.type is not None and not args.type.strip())
                     or (args.register and (args.type is not None or args.output is not None))):
         raise InputError("Invalid Concept, Type or Register option combination")
+    if reverse and args.category is not None and not args.register:
+        raise InputError("--category requires --register")
     try:
-        snapshot = args.config.read_bytes()
+        snapshot = _config_snapshot(args.config, args.expected_config_hash)
         config_text = snapshot.decode("utf-8-sig")
         config = decode_config(config_text)
-        registered = {concept.name: concept for concept in read_concepts(config)}
+        registered = {normalize(concept.name): concept for concept in read_concepts(config)}
     except (OSError, ValueError) as error:
         raise InputError(f"{args.config}: {error}") from error
+    selected_category = None
+    if args.category is not None:
+        categories = {normalize(name): name for name in read_categories(config)}
+        selected_category = categories.get(normalize(args.category))
+        if selected_category is None:
+            raise InputError(f"Unknown Category {args.category!r}; choose a Category in config.json")
     if reverse:
-        requested = registered.get(args.concept, Concept(args.concept))
+        existing = registered.get(normalize(args.concept))
+        category = existing.category if existing else UNCATEGORIZED
+        if selected_category is not None:
+            if existing and selected_category != existing.category:
+                raise InputError(f"Concept {existing.name!r} belongs to {existing.category!r}; "
+                                 "move it manually in config.json to change Category")
+            category = selected_category
+        requested = existing or Concept(args.concept, category=category)
         concepts = [requested]
-        if args.register and requested.name not in registered:
-            content = insert_concept(config_text, config, requested.name).encode("utf-8")
+        if args.register and existing is None:
+            content = insert_concept(config_text, config, requested.name, category).encode("utf-8")
             if snapshot.startswith(b"\xef\xbb\xbf"):
                 content = b"\xef\xbb\xbf" + content
             publish(args.config, content, expected=snapshot)
+            snapshot = content
             report["registered"] = True
     else:
-        concepts = list(registered.values())
+        concepts = [concept for concept in registered.values()
+                    if selected_category is None or concept.category == selected_category]
 
     export = reverse and args.output is not None
     preview = reverse and args.type is not None and not export
@@ -148,8 +243,8 @@ def _execute(args, report, issues):
         except (OSError, ValueError) as error:
             root = error
     entries = collect_entries(args.daily_root) if concepts else []
-    candidates = list(registered.values()) if reverse and not (preview or export) else list(concepts)
-    if reverse and not (preview or export) and requested.name not in registered:
+    candidates = list(registered.values())
+    if reverse and not (preview or export) and existing is None:
         candidates.append(requested)
     parts = {}
     path_errors = {}
@@ -159,8 +254,14 @@ def _execute(args, report, issues):
                 parts[candidate.name] = output_parts(candidate)
             except AggregateError as error:
                 path_errors[candidate.name] = str(error)
-        for name in conflicts(parts):
-            path_errors[name] = "Aggregate output path collides with another Concept or reserved index.md"
+        categories = {candidate.name: candidate.category for candidate in candidates}
+        for name in conflicts(parts, categories):
+            path_errors[name] = "Aggregate output path collides with another Concept, Category directory or reserved index.md"
+
+    expected_hash = sha256(snapshot).hexdigest()
+
+    def validate_config():
+        _validate_config(args.config, expected_hash)
 
     successful = []
     for concept in concepts:
@@ -171,8 +272,8 @@ def _execute(args, report, issues):
             selected = select_entries(entries, concept, type_filter)
             target = None
             if not preview:
-                path = args.output if export else args.aggregate_root.joinpath(*parts[concept.name])
-                target, validate = _target(path, args, root, export=export)
+                path = args.output if export else args.aggregate_root.joinpath("Concept", *parts[concept.name])
+                target, validate = _target(path, args, root, export=export, validate_config=validate_config)
             changed = False
             if selected:
                 directory = target.parent if target else args.cwd
@@ -184,13 +285,15 @@ def _execute(args, report, issues):
                     changed = publish(target, generated_bytes(body, kind, concept.name, type_filter),
                                       validate=validate)
             successful.append((concept, selected, target))
-            report["concepts"].append({"name": concept.name, "topics": len(selected),
+            report["concepts"].append({"name": concept.name, "category": concept.category, "topics": len(selected),
                                        "path": str(target) if target and selected else None, "changed": changed})
         except (OSError, ValueError) as error:
             issues.append({"code": "CONCEPT_FAILED", "message": f"{concept.name}: {error}"})
-    if not reverse and not issues:
+            if isinstance(error, ConfigChanged):
+                break
+    if not reverse and selected_category is None and not issues:
         try:
-            index, validate = _target(args.aggregate_root / "index.md", args, root)
+            index, validate = _target(args.aggregate_root / "Concept" / "index.md", args, root, validate_config=validate_config)
             report["index_changed"] = publish(index, generated_bytes(_index(successful, index.parent), "index"),
                                               validate=validate)
         except (OSError, ValueError) as error:
@@ -201,7 +304,8 @@ def _execute(args, report, issues):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     operation = argv[0] if argv else None
-    report = {"registered": False, "concepts": [], "warnings": [], "markdown": None, "index_changed": False}
+    period_operation = operation in ("monthly", "weekly")
+    report = {} if period_operation else {"registered": False, "concepts": [], "warnings": [], "markdown": None, "index_changed": False}
     diagnostics = []
     try:
         args = _arguments(argv)
@@ -216,7 +320,10 @@ def main(argv=None):
             diagnostics.append({"code": "PYTHON_ENVIRONMENT", "message": str(error)})
         else:
             try:
-                code = 0 if operation == "environment" else _execute(args, report, diagnostics)
+                if period_operation:
+                    code = _execute_period(args, report)
+                else:
+                    code = 0 if operation == "environment" else _execute(args, report, diagnostics)
             except InputError as error:
                 code = 2
                 diagnostics.append({"code": "INVALID_INPUT", "message": str(error)})

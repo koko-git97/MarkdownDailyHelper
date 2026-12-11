@@ -1,5 +1,7 @@
 function Get-MdhQuickLinksPath {
-    $settings = $script:MDH_CONFIG.quicklinks
+    param($Context)
+
+    $settings = $Context.Config.quicklinks
     if ($null -ne $settings -and $settings -isnot [pscustomobject] -and $settings -isnot [Collections.IDictionary]) {
         throw 'config.quicklinks は JSON オブジェクトで指定してください。'
     }
@@ -12,12 +14,12 @@ function Get-MdhQuickLinksPath {
         }
     }
     $values = @{
-        MDH_root = $script:MDHRoot
-        quicknotes = $script:MDH_CONFIG.paths.quicknotes
-        daily = $script:MDH_CONFIG.paths.daily
+        MDH_root = $Context.Root
+        quicknotes = $Context.Config.paths.quicknotes
+        daily = $Context.Config.paths.daily
     }
     $resolved = Expand-MdhPathPlaceholders -Value $file -PathValues $values -Setting 'quicklinks.file' -RejectIncomplete
-    [IO.Path]::GetFullPath($resolved, $script:MDHRoot)
+    [IO.Path]::GetFullPath($resolved, $Context.Root)
 }
 
 function Get-MdhQuickLinksIndent {
@@ -227,7 +229,8 @@ class MdhQuickLinksCompleter : System.Management.Automation.IArgumentCompleter {
     ) {
         $results = [Collections.Generic.List[Management.Automation.CompletionResult]]::new()
         try {
-            $links = Read-MdhQuickLinks -Path (Get-MdhQuickLinksPath)
+            $context = Get-MdhConfigContext
+            $links = Read-MdhQuickLinks -Path (Get-MdhQuickLinksPath -Context $context)
             $prefix = $wordToComplete.TrimStart([char]39, [char]34)
             foreach ($entry in $links.Entries) {
                 if (-not $entry.Issue -and $entry.Alias -and
@@ -264,7 +267,8 @@ function mdopen {
         [string]$Alias
     )
 
-    $path = Get-MdhQuickLinksPath
+    $Context = Get-MdhConfigContext
+    $path = Get-MdhQuickLinksPath -Context $Context
     $links = Read-MdhQuickLinks -Path $path -Create
     if ($PSBoundParameters.ContainsKey('Alias')) {
         if ($Alias -cnotmatch '\A[A-Za-z0-9_-]+\z') { throw "不正な Alias [$Alias] です。" }

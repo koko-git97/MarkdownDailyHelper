@@ -16,7 +16,12 @@ function Get-MdhQuickLink {
         $TargetPath
     ).Replace('\', '/')
 
-    return "  - [$Label]($relativePath)"
+    # A literal percent escape in a filename must survive decoding.
+    $destination = [regex]::Replace($relativePath, '[\x00-\x20\x7F()#%<>]', {
+        param($character)
+        [uri]::EscapeDataString($character.Value)
+    })
+    return "  - [$Label]($destination)"
 }
 
 function Get-MdhQuickLinkContent {
@@ -26,13 +31,14 @@ function Get-MdhQuickLinkContent {
         [string]$TodoPath,
 
         [Parameter(Mandatory)]
-        [string]$DateText
+        [string]$DateText,
+        $Context
     )
 
     $targetDate = ConvertTo-MdhDailyDate -DateText $DateText
     $year = $targetDate.ToString('yyyy', [System.Globalization.CultureInfo]::InvariantCulture)
-    $todayPath = Get-MdhDailyPath -DateText $DateText
-    $previousDate = Get-MdhLastDailyDate -BeforeDate $DateText
+    $todayPath = Get-MdhDailyPath -Context $Context -DateText $DateText
+    $previousDate = Get-MdhLastDailyDate -Context $Context -BeforeDate $DateText
     if (-not $previousDate) {
         $previousDate = $targetDate.AddDays(-1).ToString(
             'yyyy-MM-dd',
@@ -45,11 +51,11 @@ function Get-MdhQuickLinkContent {
     $links.Add((Get-MdhQuickLink -SourcePath $TodoPath -TargetPath $todayPath -Label '今日のログ'))
     $links.Add((Get-MdhQuickLink `
             -SourcePath $TodoPath `
-            -TargetPath (Get-MdhDailyPath -DateText $previousDate) `
+            -TargetPath (Get-MdhDailyPath -Context $Context -DateText $previousDate) `
             -Label '前日のログ'))
 
-    $archivePath = Join-Path $script:MDHRoot "$year\todo_archive\todo_arc.md"
-    $latestDaily = Get-MdhLatestTodoDaily -BeforeOrOnDate $DateText
+    $archivePath = Join-Path $Context.Root "$year\todo_archive\todo_arc.md"
+    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $DateText
     if ($latestDaily -or (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
         $links.Add('')
         $links.Add('### 🗂️ 管理')
@@ -64,9 +70,41 @@ function Get-MdhQuickLinkContent {
         $links.Add((Get-MdhQuickLink -SourcePath $TodoPath -TargetPath $archivePath -Label 'アーカイブ'))
     }
 
+    $aggregateLinks = [System.Collections.Generic.List[string]]::new()
+    $aggregateTargets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($Context.Config.paths.aggregate) {
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $month = $targetDate.AddDays(1 - $targetDate.Day)
+        $week = $targetDate.AddDays(-(([int]$targetDate.DayOfWeek + 6) % 7))
+        $candidates = [ordered]@{
+            'Concept一覧' = 'Concept/index.md'
+            '今月のレポート' = "Monthly/$($month.ToString('yyyy-MM', $culture)).md"
+            '先月のレポート' = if ($month.Year -gt 1 -or $month.Month -gt 1) {
+                "Monthly/$($month.AddMonths(-1).ToString('yyyy-MM', $culture)).md"
+            }
+            '今週のレポート' = "Weekly/$($week.ToString('yyyy-MM-dd', $culture)).md"
+            '先週のレポート' = if ($week -ge [datetime]::MinValue.AddDays(7)) {
+                "Weekly/$($week.AddDays(-7).ToString('yyyy-MM-dd', $culture)).md"
+            }
+        }
+        foreach ($label in $candidates.Keys) {
+            if (-not $candidates[$label]) { continue }
+            $candidate = Join-Path $Context.Config.paths.aggregate $candidates[$label]
+            $file = Get-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+            if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $relative = [IO.Path]::GetRelativePath((Split-Path -Parent $TodoPath), $file.FullName)
+            $null = $aggregateTargets.Add($file.FullName)
+            if ([IO.Path]::IsPathRooted($relative)) {
+                Write-Warning "別ドライブにある${label}はQuick Linksに掲載しません。"
+                continue
+            }
+            $aggregateLinks.Add((Get-MdhQuickLink -SourcePath $TodoPath -TargetPath $file.FullName -Label $label))
+        }
+    }
+
     $taskLinks = [System.Collections.Generic.List[string]]::new()
-    if ($script:MDH_CONFIG.tasks) {
-        foreach ($property in $script:MDH_CONFIG.tasks.PSObject.Properties) {
+    if ($Context.Config.tasks) {
+        foreach ($property in $Context.Config.tasks.PSObject.Properties) {
             $taskName = $property.Name
             $taskConfig = $property.Value
             $relativeDirectory = if (-not [string]::IsNullOrWhiteSpace([string]$taskConfig.rel_dir)) {
@@ -87,14 +125,17 @@ function Get-MdhQuickLinkContent {
             }
 
             $taskPath = [System.IO.Path]::GetFullPath(
-                (Join-Path $script:MDHRoot "$year\$relativeDirectory\$indexFile")
+                (Join-Path $Context.Root "$year\$relativeDirectory\$indexFile")
             )
-            $rootPrefix = [System.IO.Path]::GetFullPath($script:MDHRoot).TrimEnd('\') + '\'
+            $rootPrefix = [System.IO.Path]::GetFullPath($Context.Root).TrimEnd('\') + '\'
             if (-not $taskPath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
                 Write-Warning "Quick Links のタスクパスが MDH ルート外のためスキップします: $taskName"
                 continue
             }
 
+            if ($aggregateTargets.Contains($taskPath)) {
+                continue
+            }
             if (Test-Path -LiteralPath $taskPath -PathType Leaf) {
                 $taskLinks.Add((Get-MdhQuickLink `
                         -SourcePath $TodoPath `
@@ -103,6 +144,8 @@ function Get-MdhQuickLinkContent {
             }
         }
     }
+
+    $taskLinks.AddRange($aggregateLinks)
 
     if ($taskLinks.Count -gt 0) {
         $links.Add('')
@@ -118,13 +161,15 @@ function Get-MdhQuickLinkContent {
 function Update-MdhQuickLinks {
     [CmdletBinding()]
     param(
-        [string]$Path = (Get-MdhTodoPath),
+        [string]$Path,
 
         [string]$DateText = (Get-Date -Format 'yyyy-MM-dd'),
 
-        [ref]$Result
+        [ref]$Result,
+        $Context
     )
 
+    if (-not $PSBoundParameters.ContainsKey('Path')) { $Path = Get-MdhTodoPath -Context $Context }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Quick Links の更新対象がありません。先に todo を実行してください: $Path"
     }
@@ -180,7 +225,7 @@ function Update-MdhQuickLinks {
             }
         }
 
-        $generatedLinks = @(Get-MdhQuickLinkContent -TodoPath $Path -DateText $DateText)
+        $generatedLinks = @(Get-MdhQuickLinkContent -Context $Context -TodoPath $Path -DateText $DateText)
         $start = $startIndexes[0] + 1
         $updatedContent = Edit-MdhTodoLines -Content $file.Content -Document $document -Start $start `
             -Count ($endIndexes[0] - $start) -Lines $generatedLinks
@@ -191,7 +236,7 @@ function Update-MdhQuickLinks {
             return
         }
 
-        $generatedLinks = @(Get-MdhQuickLinkContent -TodoPath $Path -DateText $DateText)
+        $generatedLinks = @(Get-MdhQuickLinkContent -Context $Context -TodoPath $Path -DateText $DateText)
         $block = @($startMarker) + $generatedLinks + @($endMarker)
         if ($quickLinkHeaders.Count -eq 0) {
             if ($lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1])) {
@@ -247,9 +292,10 @@ function quicklinks {
         [string]$DateText = (Get-Date -Format 'yyyy-MM-dd')
     )
 
-    $todoPath = Get-MdhTodoPath
+    $Context = Get-MdhConfigContext
+    $todoPath = Get-MdhTodoPath -Context $Context
     $saveResult = '更新を保留'
-    Update-MdhQuickLinks -Path $todoPath -DateText $DateText -Result ([ref]$saveResult) -WarningVariable linkWarnings
+    Update-MdhQuickLinks -Context $Context -Path $todoPath -DateText $DateText -Result ([ref]$saveResult) -WarningVariable linkWarnings
     $status = if ($linkWarnings) { "警告付き完了（$saveResult）" } else { $saveResult }
     Write-Host "quicklinks | $status | $todoPath"
     Open-IfExist -Path $todoPath

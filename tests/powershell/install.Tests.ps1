@@ -32,13 +32,17 @@ Describe 'MDH installer' {
     It 'INS-AC-01/02/08/11 installs, loads and repeats without writes' {
         & $installer
         Test-Path -LiteralPath $config | Should Be $true
+        $created = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json -AsHashtable
+        $created.categories.Contains("未分類") | Should Be $true
+        $created.categories.未分類.concepts.Count | Should Be 0
+        $created.Contains("concepts") | Should Be $false
         $original = Get-Item -LiteralPath $profileFile
         $hash = (Get-FileHash -LiteralPath $profileFile).Hash
         & $installer
         (Get-FileHash -LiteralPath $profileFile).Hash | Should Be $hash
         (Get-Item -LiteralPath $profileFile).LastWriteTimeUtc | Should Be $original.LastWriteTimeUtc
         . $profileFile
-        (Get-Command daily, mdtoday, todo, quicklinks, mdopen, mdstart, md-db, mdsearch, mdreverse, mdrun, mdversion, mdlist, mdhelp).Count | Should Be 13
+        (Get-Command daily, mdtoday, todo, quicklinks, mdopen, mdstart, md-db, mdsearch, mdrun, mdversion, mdlist, mdhelp, mdcopy).Count | Should Be 13
         (mdversion -Raw).version | Should Be ([IO.File]::ReadAllText((Join-Path $repository 'VERSION')).Trim())
         (mdlist -Raw).status | Should Be 'success'
         (mdhelp mdversion).Synopsis | Should Match 'バージョン'

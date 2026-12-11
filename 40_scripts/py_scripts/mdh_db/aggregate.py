@@ -1,6 +1,7 @@
 """Aggregate Topic snapshots directly from Daily Markdown."""
 
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
 import json
@@ -12,6 +13,9 @@ import unicodedata
 from urllib.parse import quote
 
 from .parser import Source, Topic, parse_daily
+
+
+UNCATEGORIZED = "未分類"
 
 
 class AggregateError(ValueError):
@@ -50,7 +54,7 @@ def _unique_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise AggregateError(f"Duplicate JSON key: {key}")
+            raise AggregateError(f"Duplicate JSON key {key!r}; remove the repeated property")
         result[key] = value
     return result
 
@@ -80,54 +84,87 @@ def decode_config(text: str):
     return _CONFIG_DECODER.decode(text)
 
 
-def insert_concept(text: str, config: dict, name: str) -> str:
-    """Insert only the new property into an already validated configuration."""
-    root = _JSON_WHITESPACE.match(text).end()
-    opening = root
-    member = f'{json.dumps(name, ensure_ascii=False)}: {{"keywords": []}}'
-    if "concepts" in config:
-        # Decode top-level keys/values to locate the actual member, including escaped key names.
-        pos = _JSON_WHITESPACE.match(text, root + 1).end()
-        while text[pos] != "}":
-            key, after_key = _CONFIG_DECODER.raw_decode(text, pos)
-            colon = _JSON_WHITESPACE.match(text, after_key).end()
-            value = _JSON_WHITESPACE.match(text, colon + 1).end()
-            if key == "concepts":
-                opening = value
-                break
-            _, stop = _CONFIG_DECODER.raw_decode(text, value)
-            separator = _JSON_WHITESPACE.match(text, stop).end()
-            if text[separator] != ",":
-                raise AggregateError("Could not locate the concepts object")
-            pos = _JSON_WHITESPACE.match(text, separator + 1).end()
-    else:
-        member = f'"concepts": {{{member}}}'
+def _member_offset(text: str, opening: int, name: str) -> int:
+    pos = _JSON_WHITESPACE.match(text, opening + 1).end()
+    while text[pos] != "}":
+        key, after_key = _CONFIG_DECODER.raw_decode(text, pos)
+        colon = _JSON_WHITESPACE.match(text, after_key).end()
+        value = _JSON_WHITESPACE.match(text, colon + 1).end()
+        if key == name:
+            return value
+        _, stop = _CONFIG_DECODER.raw_decode(text, value)
+        separator = _JSON_WHITESPACE.match(text, stop).end()
+        if text[separator] != ",":
+            break
+        pos = _JSON_WHITESPACE.match(text, separator + 1).end()
+    raise AggregateError(f"Could not locate configuration member {name!r}")
 
+
+def insert_concept(text: str, config: dict, name: str, category: str) -> str:
+    """Insert only the new property into an already validated configuration."""
+    opening = _JSON_WHITESPACE.match(text).end()
+    for key in ("categories", category, "concepts"):
+        opening = _member_offset(text, opening, key)
+
+    member = f'{json.dumps(name, ensure_ascii=False)}: {{"keywords": []}}'
     start = opening + 1
     insert_at = _JSON_WHITESPACE.match(text, start).end()
     if text[insert_at] != "}":
         member += "," + (text[start:insert_at] or " ")
     updated = text[:insert_at] + member + text[insert_at:]
-    expected = {**config, "concepts": {**config.get("concepts", {}), name: {"keywords": []}}}
-    if decode_config(updated) != expected:
+    expected = deepcopy(config)
+    expected["categories"][category]["concepts"][name] = {"keywords": []}
+    parsed = decode_config(updated)
+    read_concepts(parsed)
+    if parsed != expected:
         raise AggregateError("Registration would alter existing configuration")
     return updated
 
 
+def read_categories(config: dict) -> list[str]:
+    if not isinstance(config, dict):
+        raise AggregateError("config.json must be a JSON object")
+    if "concepts" in config:
+        raise AggregateError("Move top-level concepts to categories.<Category>.concepts and remove the old key")
+    categories = config.get("categories")
+    if not isinstance(categories, dict):
+        raise AggregateError('Set categories to a JSON object containing "未分類": {"concepts": {}}')
+    if UNCATEGORIZED not in categories:
+        raise AggregateError('Add the category "未分類": {"concepts": {}}')
+    names = {}
+    for category, value in categories.items():
+        _check_name(category, names, "Category", "categories")
+        location = f"categories[{category!r}]"
+        if not isinstance(value, dict) or not isinstance(value.get("concepts"), dict):
+            raise AggregateError(f"{location}: set concepts to a JSON object")
+        if "categories" in value:
+            raise AggregateError(f"{location}: move nested categories to the top-level categories object")
+    return list(categories)
+
+
+def _check_name(name: str, names: dict, kind: str, location: str) -> None:
+    if not name.strip():
+        raise AggregateError(f"{location}: rename the blank {kind} key")
+    key = normalize(name)
+    if key in names:
+        raise AggregateError(f"{location}: rename {kind} {name!r}; it duplicates {names[key]} after NFKC + casefold")
+    names[key] = f"{location}[{name!r}]"
+
+
 def read_concepts(config: dict) -> list[Concept]:
-    if not isinstance(config, dict) or not isinstance(config.get("concepts", {}), dict):
-        raise AggregateError("config.json and concepts must be JSON objects")
     concepts = []
-    for name, value in config.get("concepts", {}).items():
-        if not name.strip() or not isinstance(value, dict):
-            raise AggregateError(f"Invalid Concept configuration: {name!r}")
-        keywords = value.get("keywords", [])
-        category = value.get("category", "")
-        if not isinstance(keywords, list) or not all(isinstance(item, str) for item in keywords):
-            raise AggregateError(f"Concept {name!r}: keywords must be a string array")
-        if not isinstance(category, str):
-            raise AggregateError(f"Concept {name!r}: category must be a string")
-        concepts.append(Concept(name, tuple(keywords), category))
+    names = {}
+    for category in read_categories(config):
+        location = f"categories[{category!r}].concepts"
+        for name, value in config["categories"][category]["concepts"].items():
+            _check_name(name, names, "Concept", location)
+            path = f"{location}[{name!r}]"
+            if not isinstance(value, dict):
+                raise AggregateError(f"{path}: use a JSON object")
+            keywords = value.get("keywords", [])
+            if not isinstance(keywords, list) or not all(isinstance(item, str) for item in keywords):
+                raise AggregateError(f"{path}.keywords: use an array of strings")
+            concepts.append(Concept(name, tuple(keywords), category))
     return concepts
 
 
@@ -135,6 +172,22 @@ def is_link(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
     )
+
+
+def validate_daily_path(path: Path, relative: Path, paths: set[str]) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.stem):
+        raise AggregateError("Invalid Daily filename")
+    day = date.fromisoformat(path.stem)
+    if relative.parts[:-1] != (path.stem[:4], path.stem[:7]):
+        raise AggregateError("Invalid Daily directory hierarchy")
+    key = normalize(relative.as_posix())
+    if key in paths:
+        raise AggregateError("Duplicate Daily path")
+    paths.add(key)
+    info = path.lstat()
+    if is_link(info) or not stat.S_ISREG(info.st_mode):
+        raise AggregateError("Daily input is not a regular file")
+    return day
 
 
 def collect_entries(root: Path) -> list[Entry]:
@@ -164,18 +217,7 @@ def collect_entries(root: Path) -> list[Entry]:
                 continue
             relative = path.relative_to(root)
             try:
-                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.stem):
-                    raise AggregateError("Invalid Daily filename")
-                day = date.fromisoformat(path.stem)
-                if relative.parts[:-1] != (path.stem[:4], path.stem[:7]):
-                    raise AggregateError("Invalid Daily directory hierarchy")
-                key = normalize(relative.as_posix())
-                if key in paths:
-                    raise AggregateError("Duplicate Daily path")
-                paths.add(key)
-                info = path.lstat()
-                if is_link(info) or not stat.S_ISREG(info.st_mode):
-                    raise AggregateError("Daily input is not a regular file")
+                day = validate_daily_path(path, relative, paths)
                 daily = parse_daily(path.read_bytes())
             except (OSError, ValueError) as error:
                 raise AggregateError(f"{relative.as_posix()}: {error}") from error
@@ -184,12 +226,21 @@ def collect_entries(root: Path) -> list[Entry]:
     return sorted(entries, key=lambda item: (-item.day.toordinal(), item.path.as_posix(), item.topic.span.start))
 
 
+def concept_terms(concept: Concept) -> set[str]:
+    return {normalize(term) for term in (concept.name, *concept.keywords) if term.strip()}
+
+
+def title_matches_concept(title: str, terms: set[str]) -> bool:
+    normalized_title = normalize(title)
+    return any(term in normalized_title for term in terms)
+
+
 def select_entries(entries: list[Entry], concept: Concept, type_filter: str | None = None) -> list[Entry]:
-    terms = {normalize(term) for term in (concept.name, *concept.keywords) if term.strip()}
+    terms = concept_terms(concept)
     return [
         entry for entry in entries
         if (type_filter is None or (entry.type is not None and normalize(entry.type) == normalize(type_filter)))
-        and any(term in normalize(entry.title) for term in terms)
+        and title_matches_concept(entry.title, terms)
     ]
 
 
@@ -211,15 +262,21 @@ def filename_part(name: str, *, suffix: str = "") -> str:
 
 
 def output_parts(concept: Concept) -> tuple[str, ...]:
-    category = (filename_part(concept.category),) if concept.category else ()
-    return (*category, filename_part(concept.name, suffix=".md"))
+    return (filename_part(concept.category or UNCATEGORIZED), filename_part(concept.name, suffix=".md"))
 
 
-def conflicts(outputs: dict[str, tuple[str, ...]]) -> set[str]:
+def conflicts(outputs: dict[str, tuple[str, ...]], categories: dict[str, str]) -> set[str]:
     blocked = set()
     terminal = {("index.md",): [""]}
+    directories = defaultdict(list)
     for name, parts in outputs.items():
-        terminal.setdefault(tuple(normalize(part) for part in parts), []).append(name)
+        path = tuple(normalize(part) for part in parts)
+        terminal.setdefault(path, []).append(name)
+        if len(path) > 1:
+            directories[path[0]].append(name)
+    for names in directories.values():
+        if len({categories[name] for name in names}) > 1:
+            blocked.update(names)
     for parts, names in terminal.items():
         if len(names) > 1:
             blocked.update(names)

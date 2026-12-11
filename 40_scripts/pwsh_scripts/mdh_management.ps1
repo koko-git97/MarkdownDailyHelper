@@ -36,8 +36,8 @@ function mdversion {
 }
 
 function Get-MdhManagementPythonSettings {
-    param([string]$Root)
-    $db = $script:MDH_CONFIG.db
+    param([string]$Root, $Context)
+    $db = $Context.Config.db
     if ($null -ne $db -and $db -isnot [pscustomobject] -and $db -isnot [Collections.IDictionary]) {
         throw 'config.db は JSON オブジェクトで指定してください。'
     }
@@ -48,13 +48,13 @@ function Get-MdhManagementPythonSettings {
 }
 
 function Get-MdhManagementConfig {
-    param([string]$Root, [Collections.Generic.List[object]]$Diagnostics)
+    param([string]$Root, [Collections.Generic.List[object]]$Diagnostics, $Context)
 
-    $config = $script:MDH_CONFIG
+    $config = $Context.Config
     $result = [ordered]@{
         source = 'session'
         root = $Root
-        config_path = Join-Path $Root '50_settings/config.json'
+        config_path = $Context.ConfigPath
         daily = $config.paths.daily
         quicknotes = $config.paths.quicknotes
         aggregate = $config.paths.aggregate
@@ -72,14 +72,14 @@ function Get-MdhManagementConfig {
     $resolve = [ordered]@{
         db_store = { Get-MdhDbStorePath -Root $Root -Db $config.db }
         python = {
-            $settings = Get-MdhManagementPythonSettings -Root $Root
+            $settings = Get-MdhManagementPythonSettings -Context $Context -Root $Root
             if ($settings.Python) { [pscustomobject]@{ mode = 'configured'; path = $settings.Python } }
             else { [pscustomobject]@{ mode = 'auto'; path = $null } }
         }
-        daily_template = { Get-MdhDailyTemplatePath }
-        todo_file = { Get-MdhTodoPath }
-        quicklinks_file = { Get-MdhQuickLinksPath }
-        todo_routine_file = { Get-MdhTodoRoutinePath }
+        daily_template = { Get-MdhDailyTemplatePath -Context $Context }
+        todo_file = { Get-MdhTodoPath -Context $Context }
+        quicklinks_file = { Get-MdhQuickLinksPath -Context $Context }
+        todo_routine_file = { Get-MdhTodoRoutinePath -Context $Context }
     }
     foreach ($field in $resolve.Keys) {
         try { $result[$field] = & $resolve[$field] }
@@ -102,8 +102,10 @@ function Write-MdhManagementList {
     param($Response)
     $result = $Response.result
     if ($null -eq $result) { return }
+    $palette = Get-MdhCliPalette
     switch ($Response.target) {
         'config' {
+            Write-Host (Format-MdhCliText '設定一覧' 'heading' $palette)
             foreach ($property in $result.PSObject.Properties) {
                 $value = switch ($property.Name) {
                     'python' {
@@ -117,16 +119,24 @@ function Write-MdhManagementList {
             }
         }
         'concept' {
-            Write-Host "登録Concept: $($result.registered_count) 件"
-            foreach ($item in $result.concepts) {
-                $count = if ($item.PSObject.Properties['topic_count']) {
-                    if ($null -eq $item.topic_count) { ' | 件数取得失敗' } else { " | $($item.topic_count) 件" }
+            Write-Host (Format-MdhCliText "Concept一覧 | $($result.registered_count) 件" 'heading' $palette)
+            foreach ($group in ($result.concepts | Group-Object category -CaseSensitive)) {
+                $category = ConvertTo-MdhManagementText $group.Name
+                Write-Host (Format-MdhCliText "$category（$($group.Count) 件）" 'group' $palette)
+                foreach ($item in $group.Group) {
+                    $count = if ($item.PSObject.Properties['topic_count']) {
+                        if ($null -eq $item.topic_count) { ' | 件数取得失敗' } else { " | $($item.topic_count) Topic" }
+                    }
+                    $name = Format-MdhCliText (ConvertTo-MdhManagementText $item.name) 'item' $palette
+                    Write-Host "  $name$count"
+                    if ($item.keywords.Count) {
+                        Write-Host "    Keywords: $(ConvertTo-MdhManagementText ($item.keywords -join ', '))"
+                    }
                 }
-                Write-Host "$(ConvertTo-MdhManagementText $item.name) | Category: $(ConvertTo-MdhManagementText $item.category) | キーワード: $(ConvertTo-MdhManagementText ($item.keywords -join ', '))$count"
             }
         }
         'type' {
-            Write-Host "対象Topic: $($result.total_topics) 件 (Daily Markdown)"
+            Write-Host (Format-MdhCliText "対象Topic | $($result.total_topics) 件 (Daily Markdown)" 'heading' $palette)
             foreach ($item in $result.types) {
                 $name = if ($null -eq $item.key) { '未分類' } else { ConvertTo-MdhManagementText $item.name }
                 Write-Host "$name | $($item.topic_count) 件"
@@ -168,19 +178,21 @@ function mdlist {
     $result = $null
     $status = 'success'
     try {
-        $root = $script:MDHRoot
-        if (-not $root -or -not $script:MDH_CONFIG.paths) { throw 'MDH を読み込んでください。' }
+        $Context = Get-MdhConfigContext
+        $root = $Context.Root
         if ($Target -eq 'config') {
-            $result = Get-MdhManagementConfig -Root $root -Diagnostics $diagnostics
+            $result = Get-MdhManagementConfig -Context $Context -Root $root -Diagnostics $diagnostics
             if ($diagnostics.Count) { $status = 'partial' }
         }
         else {
             $module = 'mdh_db.management_cli'
-            $settings = Get-MdhManagementPythonSettings -Root $root
+            $settings = Get-MdhManagementPythonSettings -Context $Context -Root $root
             $python = Resolve-MdhDbPython -Settings $settings -Module $module
             $argumentsToSend = @()
-            if ($Target -eq 'concept') { $argumentsToSend += "--config=$(Join-Path $root '50_settings/config.json')" }
-            if ($Target -eq 'type' -or $Count) { $argumentsToSend += "--daily-root=$($script:MDH_CONFIG.paths.daily)" }
+            if ($Target -eq 'concept') {
+                $argumentsToSend += "--config=$($Context.ConfigPath)", "--expected-config-hash=$($Context.ConfigHash)"
+            }
+            if ($Target -eq 'type' -or $Count) { $argumentsToSend += "--daily-root=$($Context.Config.paths.daily)" }
             if ($Count) { $argumentsToSend += '--count' }
             $response = Invoke-MdhDbProcess -Python $python -Operation $Target -Arguments $argumentsToSend -Module $module
             $result = $response.result

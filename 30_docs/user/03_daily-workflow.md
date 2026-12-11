@@ -131,9 +131,13 @@ md-db -Rebuild
 md-db -Sync
 mdsearch '図書 CSV'
 $search = mdsearch '図書 CSV' -Raw
+mdsearch -From '2026-12-01' -Type 開発 -Limit 10
 $search.result.hits
 $search.result.incomplete
+mdsearch 'SQLite' -Related
 ```
+
+`-Related` を指定すると、登録Conceptの名前やKeywordを手掛かりに関連する日報Topicを探し、直接一致の後の `RELATED` に理由と原文位置を表示します。通常は関連候補10件まで表示します。QuickNotesも検索する場合は `-Scope All` を指定します。
 
 初回構築には `-Rebuild` を使います。日報を編集した後は `-Sync` で反映します。通常検索は CURRENT が対象です。検索0件の場合も、`result.incomplete`、`result.excluded`、`result.last_full_success` を確認してください。明示的な `-IncludeStale` で参照する位置は最後の正常スナップショットの位置です。検索・状態確認は暗黙に同期しません。
 
@@ -144,14 +148,28 @@ $search.result.incomplete
 日報の `# ✅ やったこと` 配下に、例えば `## [Meeting] 図書整理の打合せ` と書き、その下に本文を記録します。続く例では、Concept名がTopicの見出しに含まれるため集約対象になります。Typeを指定したプレビューでは、見出し先頭の `[Meeting]` で絞り込みます。
 
 ```powershell
-mdreverse '図書整理' -Register
-mdreverse '図書整理' -Type Meeting
-mdreverse '図書整理' -OutputPath './report.md'
+mdrun -Register '図書整理'
+mdrun '図書整理' -Type Meeting
+mdrun '図書整理' -OutputPath './report.md'
 mdrun
 ```
 
-`-Register` で追加されたConceptには、`50_settings/config.json` の `concepts` 配下で `keywords` と `category` を指定できます。通常の `mdreverse` は既定の `10_Aggregate` に出力し、`mdrun` は全Conceptの処理に成功した場合だけ `index.md` を更新します。Type表示のみの場合は、作業ディレクトリを基準に相対リンクを作ります。
+`-Register` で追加されたConceptには、`50_settings/config.json` の `categories` 内の該当Categoryの `concepts` 配下で `keywords` を指定できます。個別・Category集約は既定の `10_Aggregate/Concept/Category/Concept.md` に出力し、引数なしの `mdrun` は全Conceptの処理に成功した場合だけ `Concept/index.md` を更新します。Type表示のみの場合は、作業ディレクトリを基準に相対リンクを作ります。
 
-`config.json` の編集中は `mdreverse -Register` を実行しないでください。編集内容を保存し、編集を終えてから実行してください。
+`config.json` の編集中は `mdrun -Register` を実行しないでください。編集内容を保存し、編集を終えてから実行してください。
 
 集約にはDBコマンドと同じPython環境・Markdownライブラリを使います。Dailyを直接読むため、索引の作成や同期は不要です。Dailyの解析が失敗したら、表示された相対パスと解析理由を確認してください。集約の基本設計
+
+### 月次・週次レポートと v3.0.0 の保存先変更
+
+```powershell
+mdrun -Monthly 2026-11
+mdrun -Weekly -Period 2026-11-25
+mdrun -Weekly -Previous
+```
+
+日報から記録日数、活動Topic、完了TODO、Type別・Concept別件数を集計します。週は月曜始まりです。期間を省略すると現在の暦月・暦週、`-Previous` は直前の暦月・暦週を選びます。指定期間に日報がなくても0件のレポートを保存します。
+
+v3.0.0ではConcept集約先が変更されます。旧ファイルはその場に残るため、まず `mdrun` を実行して新しい `Concept/index.md` と登録済みConceptを生成し、保存先を直接参照しているリンクを更新してください。必要な月・週は `mdrun -Monthly`、`mdrun -Weekly` で生成します。`todo` または `quicklinks` の実行時に、存在するConcept一覧と当月・前月・当週・前週のレポートがQuick Linksに反映されます。
+
+原文が別ドライブにある場合、集約Markdownのリンクは `file:` URIになります。リンクを開けるかは閲覧環境に依存します。

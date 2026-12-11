@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import sqlite3
 import sys
@@ -13,6 +13,7 @@ FIXTURES = HERE / "fixtures"
 sys.path[:0] = [str(SCRIPTS)]
 
 import mdh_db.search as search_module
+from mdh_db.aggregate import Concept
 from mdh_db.parser import parse_daily
 from mdh_db.search import Match, SearchHit, build_search_spans, insert_search_spans, search
 from mdh_db.storage import (
@@ -72,7 +73,7 @@ class SearchTests(unittest.TestCase):
             (r"C:\書誌_100%", (hit("topic", 87, "閲覧室", (r"C:\書誌_100%", 110, 120, 9, 17)),)),
             ("図書 分類専用語", ()), ("前文専用語 CSV", ()), ("参照直下語 場外記録語", ()),
             ("完了一号 完了二号", ()), ("自動予定除外", ()), ("2026-11-21.md", ()),
-            ("検索除外メタデータ", ()), ("100_", ()), ("\u3000", ()),
+            ("検索除外メタデータ", ()), ("100_", ()),
         ):
             with self.subTest(query=query):
                 self.assertEqual(search(self.path, query, after=DAY, before=DAY).hits, expected)
@@ -99,6 +100,29 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(search(self.path, "手書き").hits), 1)
         self.assertEqual(len(search(self.path, "前側 後側 コード字 別行字").hits), 1)
 
+    def test_condition_groups_use_snapshot_positions_and_aggregate_title_rules(self):
+        raw = ("# ✅ やったこと\n前文\n## [ＤＥＶ] 索引\n検索語\n"
+               "## [Dev] 別件\n索引 検索語\n## [未分類] その他\n検索語\n"
+               "## 無指定\n検索語\n").encode()
+        self.seed(DAY, raw)
+        older = date(2026, 11, 21)
+        self.seed(older, raw, state="STALE")
+        concept = Concept("DB", ("索引",))
+
+        filtered = search(self.path, "", type_filter="dev", concept=concept)
+        self.assertEqual([(hit.title, hit.start_line, hit.matches) for hit in filtered.hits],
+                         [("[ＤＥＶ] 索引", 3, ())])
+        self.assertTrue(filtered.incomplete)
+        self.assertEqual(len(search(self.path, "検索語", concept=concept).hits), 1)
+        self.assertEqual([hit.title for hit in search(self.path, " ", type_filter="未分類").hits],
+                         ["[未分類] その他", "無指定"])
+        extracted = search(self.path, "", after=older, before=older, include_stale=True)
+        self.assertEqual(len(extracted.hits), 5)
+        self.assertTrue(all(hit.status == "STALE" and not hit.matches for hit in extracted.hits))
+        self.assertFalse(search(self.path, "").hits)
+        with self.assertRaises(ValueError):
+            search(self.path, "", type_filter="　")
+
     def test_original_positions_recover_lf_and_bom_crlf_text(self):
         raw = (FIXTURES / "new_daily_crlf.md").read_bytes()
         lf = raw.decode("utf-8-sig").replace("\r\n", "\n").encode()
@@ -114,6 +138,95 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(original[start:stop].decode(), match.excerpt)
             self.assertEqual(match.line, text[:expected].count("\n") + 1)
             self.assertEqual(match.column, expected - text.rindex("\n", 0, expected))
+
+    def test_related_evidence_boundaries_and_registered_spelling(self):
+        text = (
+            "# ✅ やったこと\r\n"
+            "## [Dev] 設計記録 📚\r\nplain\r\n"
+            "## [Dev] ＣＡＦÉ 計測 📚\r\nplain\r\n"
+            "## [Dev] fan 計測\r\nplain\r\n"
+            "## [Dev] fan fan\r\nplain\r\n"
+            "## [Dev] fan_fan fanatic\r\n計測\r\n"
+            "## [Dev] Fan 📚\r\n実行後に計測\r\n\r\n"
+            "[Dev] fan 📚\r\n補記\r\n---\r\n計測\r\n"
+            "## [計測] fan\r\nplain\r\n"
+            "## [Dev] 無関係\r\nfan 計測\r\n"
+            "## [Dev] fan 分割\r\n計\r\n"
+            "<!-- MDH:APPOINTMENTS:START -->\r\n計測\r\n<!-- MDH:APPOINTMENTS:END -->\r\n"
+            "測\r\n"
+        )
+        self.seed(DAY, b"\xef\xbb\xbf" + text.encode())
+        dictionary = (Concept("設計記録", ("Straße Probe", "Ｃａｆé", "FAN", "計測")),)
+        result = search(self.path, "ＳＴＲＡＳＳＥ ＰＲＯＢＥ", related_concepts=dictionary)
+        self.assertFalse(result.hits)
+        hits = result.related.hits
+        self.assertEqual([h.title for h in hits], [
+            "[Dev] 設計記録 📚", "[Dev] ＣＡＦÉ 計測 📚", "[Dev] fan 計測",
+            "[Dev] Fan 📚", "[Dev] fan 📚\n補記",
+        ])
+        self.assertEqual([h.priority for h in hits], [2, 2, 2, 1, 1])
+        self.assertEqual(hits[1].reasons[0].title_terms, ("Ｃａｆé", "計測"))
+        for hit in hits:
+            self.assertEqual(hit.reasons[0].trigger_terms, ("Straße Probe",))
+            self.assertEqual(hit.start_line, text[:hit.group_start].count("\n") + 1)
+        self.assertEqual(hits[-1].reasons[0].body_terms, ("計測",))
+        self.assertEqual(hits[-1].snapshot_hash, HASH)
+
+    def test_related_nested_terms_cannot_supply_two_independent_matches(self):
+        text = ("# ✅ やったこと\n## 接続装置\n接続装置\n"
+                "## 接続装置の接続\n本文\n")
+        self.seed(DAY, text.encode())
+        concepts = (Concept("設備事例", ("probe", "接続", "接続装置")),)
+        hits = search(self.path, "probe", related_concepts=concepts).related.hits
+        self.assertEqual([(hit.title, hit.priority) for hit in hits], [("接続装置の接続", 2)])
+
+    def test_related_without_a_start_span_keeps_strong_evidence_and_skips_body_help(self):
+        self.seed(DAY, "# ✅ やったこと\n## 強い題名\n証拠\n## 弱語\n証拠\n".encode())
+        with open_database(self.path, read_only=False) as db, transaction(db, write=True):
+            db.execute("""
+                UPDATE search_document
+                SET start = start + instr(body, char(10)), line = line + 1,
+                    body = substr(body, instr(body, char(10)) + 1)
+                WHERE kind = 'topic'
+            """)
+        vocabulary = (Concept("強い題名", ("probe", "証拠")), Concept("別の概念", ("probe", "弱語", "証拠")))
+        hits = search(self.path, "probe", related_concepts=vocabulary).related.hits
+        self.assertEqual([(hit.title, hit.start_line) for hit in hits], [("強い題名", None)])
+
+    def test_related_explicit_concept_limits_activation_and_retains_filters(self):
+        older = DAY - timedelta(days=1)
+        current = "# ✅ やったこと\n## [Dev] 甲概念 乙概念\n本文\n## [Ops] 甲概念\n本文\n"
+        self.seed(DAY, current.encode())
+        self.seed(older, "# ✅ やったこと\n## [Dev] 甲概念\n本文\n".encode(), state="STALE")
+        first = Concept("甲概念", ("probe",))
+        second = Concept("乙概念", ("probe", "second"))
+        concepts = (second, first)
+        all_hits = search(self.path, "probe", related_concepts=concepts, type_filter="ＤＥＶ").related.hits
+        self.assertEqual(len(all_hits), 1)
+        self.assertEqual([r.concept for r in all_hits[0].reasons], ["乙概念", "甲概念"])
+        limited = search(self.path, "probe", related_concepts=concepts, concept=first,
+                         type_filter="Dev", include_stale=True)
+        self.assertEqual([h.status for h in limited.related.hits], ["CURRENT", "STALE"])
+        self.assertEqual([r.concept for r in limited.related.hits[0].reasons], ["甲概念"])
+        self.assertFalse(search(self.path, "second", related_concepts=concepts, concept=first).related.hits)
+        bounded = search(self.path, "probe", related_concepts=concepts, type_filter="Dev",
+                         after=DAY, before=DAY, include_stale=True)
+        self.assertEqual([hit.status for hit in bounded.related.hits], ["CURRENT"])
+
+    def test_related_rank_and_exclusion_use_all_direct_hits(self):
+        older = DAY - timedelta(days=1)
+        self.seed(older, "# ✅ やったこと\n## 強い理由 古い\n証拠\n".encode())
+        text = "# ✅ やったこと\n" + "".join(f"## 強い理由 D{i}\nprobe\n" for i in range(22))
+        text += "## 弱語 新しい\n証拠\n"
+        titles = [f"強い理由 R{i:02d}" for i in range(12)]
+        text += "".join(f"## {title}\n本文\n" for title in titles)
+        self.seed(DAY, text.encode())
+        result = search(self.path, "probe", related_concepts=(Concept("強い理由", ("probe", "弱語", "証拠")),))
+        self.assertEqual(len(result.hits), 22)
+        self.assertEqual([hit.title for hit in result.related.hits], [*titles, "強い理由 古い", "弱語 新しい"])
+        self.assertEqual(result.related.total_groups, 14)
+        self.assertEqual(result.related.returned_groups, 14)
+        self.assertEqual(result.related.omitted_groups, 0)
 
     def test_repeated_term_returns_first_position_on_each_matching_line(self):
         text = "# ✅ やったこと\r\n## 書誌\r\n図書 図書\r\n未一致\r\n👩‍🏫 図書\r\n"
@@ -143,7 +256,8 @@ class SearchTests(unittest.TestCase):
         self.assertEqual((result.stale_in_scope, result.undated_invalid), (1, 1))
         self.assertEqual(result.excluded, {"INVALID": 0, "MISSING": 0, "DELETED": 0})
         result = search(self.path, "\u3000", after=DAY)
-        self.assertEqual(result.hits, ())
+        self.assertTrue(result.hits)
+        self.assertTrue(all(hit.day == DAY.isoformat() and not hit.matches for hit in result.hits))
         self.assertEqual(result.undated_invalid, 1)
         self.assertTrue(result.incomplete)
 

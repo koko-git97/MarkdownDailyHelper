@@ -9,13 +9,56 @@ Describe 'MDH CLI presentation' {
         $null = [IO.Directory]::CreateDirectory($settings)
         Copy-Item (Join-Path $repository '40_scripts/pwsh_scripts/mdh*.ps1') -Destination $scripts
         Copy-Item (Join-Path $repository '50_settings/config.template.json') -Destination (Join-Path $settings 'config.json')
+        Copy-Item (Join-Path $repository '50_settings/CliPalette.json') -Destination $settings
         Copy-Item (Join-Path $repository '50_settings/templates') -Destination $settings -Recurse
         . (Join-Path $scripts 'mdh.ps1')
         Mock Open-IfExist {}
     }
 
+    It 'reads both bundled True Color palettes and falls back without emitting color' {
+        Mock Test-MdhCliTerminal { $true }
+        $previousTheme = $env:MDH_CLI_THEME
+        $previousNoColor = $env:NO_COLOR
+        $previousRendering = $PSStyle.OutputRendering
+        $palettePath = Join-Path $settings 'CliPalette.json'
+        $paletteText = [IO.File]::ReadAllText($palettePath)
+        try {
+            $env:NO_COLOR = $null
+            $env:MDH_CLI_THEME = $null
+            $PSStyle.OutputRendering = 'ANSI'
+            $dark = Format-MdhCliText '日本語' 'heading' (Get-MdhCliPalette)
+            $dark | Should Be "$([char]27)[38;2;255;179;186m日本語$([char]27)[0m"
+            $env:MDH_CLI_THEME = 'light'
+            (Format-MdhCliText '日本語' 'heading' (Get-MdhCliPalette)) |
+                Should Be "$([char]27)[38;2;168;62;86m日本語$([char]27)[0m"
+            $env:NO_COLOR = '1'
+            (Format-MdhCliText '日本語' 'heading' (Get-MdhCliPalette)) | Should Be '日本語'
+            $env:NO_COLOR = $null
+            $PSStyle.OutputRendering = 'PlainText'
+            (Get-MdhCliPalette) | Should Be $null
+            $PSStyle.OutputRendering = 'ANSI'
+            $env:MDH_CLI_THEME = 'unknown'
+            (Get-MdhCliPalette) | Should Be $null
+            $env:MDH_CLI_THEME = 'dark'
+            foreach ($invalid in '{', $paletteText.Replace('#FFB3BA', "#ff0000$([char]27)".Replace([string][char]27, '\u001b'))) {
+                [IO.File]::WriteAllText($palettePath, $invalid)
+                (Get-MdhCliPalette) | Should Be $null
+            }
+            [IO.File]::Delete($palettePath)
+            (Get-MdhCliPalette) | Should Be $null
+            [IO.File]::WriteAllText($palettePath, $paletteText)
+            Mock Test-MdhCliTerminal { $false }
+            (Get-MdhCliPalette) | Should Be $null
+        }
+        finally {
+            $env:MDH_CLI_THEME = $previousTheme
+            $env:NO_COLOR = $previousNoColor
+            $PSStyle.OutputRendering = $previousRendering
+        }
+    }
+
     It 'documents every public parameter and exposes the requested help modes' {
-        foreach ($name in 'mdstart', 'daily', 'mdtoday', 'todo', 'md-db', 'quicklinks', 'mdopen', 'mdsearch', 'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp') {
+        foreach ($name in 'mdstart', 'daily', 'mdtoday', 'todo', 'md-db', 'quicklinks', 'mdopen', 'mdsearch', 'mdrun', 'mdversion', 'mdlist', 'mdhelp') {
             $help = Get-Help $name -Full
             $help.Synopsis | Should Not Match ('^' + [regex]::Escape($name) + ' \[')
             @($help.examples.example).Count | Should BeGreaterThan 0
@@ -32,14 +75,18 @@ Describe 'MDH CLI presentation' {
     }
 
     It 'reports the actual daily save decision and keeps the success stream empty' {
-        $script:MDH_CONFIG.daily.update_schedule = $false
+        $configPath = Join-Path $settings 'config.json'
+        $configuration = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+        $configuration.daily.update_schedule = $false
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         $first = @(daily '2026-11-22' 3>&1 4>&1 6>&1)
         ($first -join ' ') | Should Match '新規作成'
         ($first -join ' ') | Should Match '2026-11-22.md'
         ($first -join ' ') | Should Not Match '保存先を確認'
-        $path = Get-MdhDailyPath -DateText '2026-11-22'
+        $path = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText '2026-11-22'
         [IO.File]::AppendAllText($path, "`n手入力本文")
-        $script:MDH_CONFIG.daily.update_schedule = $true
+        $configuration.daily.update_schedule = $true
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         Mock Get-MdhDailyAppointments {
             [pscustomobject]@{ Status = 'Available'; Appointments = @('- 09:00 確認') }
         }
@@ -83,8 +130,8 @@ Describe 'MDH CLI presentation' {
     }
 
     It 'reports TODO counts and Quick Links changes without writing objects to the pipeline' {
-        Write-Utf8 -Path (Get-MdhTodoRoutinePath) -Content "## ルーティン`n- [ ] fixture routine"
-        $todoPath = Get-MdhTodoPath
+        Write-Utf8 -Path (Get-MdhTodoRoutinePath -Context (Get-MdhConfigContext)) -Content "## ルーティン`n- [ ] fixture routine"
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
         Write-Utf8 -Path $todoPath -Content "## Tasks`n- [x] keep checked"
         $items = @(todo 3>&1 6>&1)
         ($items -join ' ') | Should Match '警告付き完了.*ルーティン追加 1 件.*チェック保持 1 件'

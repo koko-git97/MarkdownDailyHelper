@@ -1,5 +1,66 @@
 # 40_scripts/pwsh_scripts/mdh_init.ps1
 
+function Assert-MdhConfigKeys {
+    param([string]$Json)
+
+    # Use the same JSON reader family as ConvertFrom-Json, including comments and trailing commas.
+    $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($Json))
+    $reader.MaxDepth = 1024
+    $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+    $rootKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sectionKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $section = ''
+    try {
+        do {
+            if (-not $reader.Read()) { throw 'config.json は JSON オブジェクトで指定してください。' }
+        } while ($reader.TokenType -eq [Newtonsoft.Json.JsonToken]::Comment)
+        if ($reader.TokenType -ne [Newtonsoft.Json.JsonToken]::StartObject) {
+            throw 'config.json は JSON オブジェクトで指定してください。'
+        }
+        while ($reader.Read()) {
+            if ($reader.TokenType -ne [Newtonsoft.Json.JsonToken]::PropertyName) { continue }
+            $key = [string]$reader.Value
+            if ($reader.Depth -eq 1) {
+                $section = $key
+                $sectionKeys.Clear()
+                if ($key -in 'paths', 'todo' -and -not $rootKeys.Add($key)) {
+                    throw "設定キーが重複しています: $key"
+                }
+            }
+            elseif ($reader.Depth -eq 2 -and ($section -eq 'paths' -or ($section -eq 'todo' -and $key -eq 'file'))) {
+                if (-not $sectionKeys.Add($key)) {
+                    throw "設定キーが重複しています: $section.$key"
+                }
+                if ($section -eq 'todo' -or $key -in 'MDH_root', 'daily', 'quicknotes', 'aggregate') {
+                    do {
+                        if (-not $reader.Read()) { throw "設定値がありません: $section.$key" }
+                    } while ($reader.TokenType -eq [Newtonsoft.Json.JsonToken]::Comment)
+                    if ($reader.TokenType -notin 'String', 'Null') {
+                        throw "設定値は文字列で指定してください: $section.$key"
+                    }
+                }
+            }
+        }
+    }
+    finally { $reader.Dispose() }
+}
+
+function Get-MdhConfigContext {
+    if (-not $script:MDHRoot -or -not $script:MDHConfigPath) {
+        throw 'MDH を読み込んでください。'
+    }
+    $bytes = [IO.File]::ReadAllBytes($script:MDHConfigPath)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    [pscustomobject]@{
+        Root = $script:MDHRoot
+        ConfigPath = $script:MDHConfigPath
+        Config = Read-MdhConfiguration -MDHRoot $script:MDHRoot -MDHConfig $script:MDHConfigPath -Bytes $bytes
+        ConfigHash = $hash
+    }
+}
+
 function Read-MdhConfiguration {
     [CmdletBinding()]
     param(
@@ -7,29 +68,43 @@ function Read-MdhConfiguration {
         [string]$MDHRoot,
 
         [Parameter(Mandatory)]
-        [string]$MDHConfig
+        [string]$MDHConfig,
+
+        [byte[]]$Bytes
     )
 
     $MDHRoot = [System.IO.Path]::GetFullPath($MDHRoot)
     $MDHConfig = [System.IO.Path]::GetFullPath($MDHConfig)
 
-    if (-not (Test-Path -LiteralPath $MDHConfig -PathType Leaf)) {
-        throw "設定ファイルが見つかりません: $MDHConfig"
-    }
-
     try {
-        $json = Get-Content -LiteralPath $MDHConfig -Raw -Encoding UTF8 -ErrorAction Stop
+        if (-not $PSBoundParameters.ContainsKey('Bytes')) { $Bytes = [IO.File]::ReadAllBytes($MDHConfig) }
+        # Preserve BOM-based decoding and reject malformed byte sequences.
+        $encoding = [Text.UTF8Encoding]::new($true, $true)
+        $bom = [BitConverter]::ToString($Bytes, 0, [Math]::Min(4, $Bytes.Length))
+        switch -Wildcard ($bom) {
+            'FF-FE-00-00' { $encoding = [Text.UTF32Encoding]::new($false, $true, $true); break }
+            '00-00-FE-FF' { $encoding = [Text.UTF32Encoding]::new($true, $true, $true); break }
+            'FF-FE*'     { $encoding = [Text.UnicodeEncoding]::new($false, $true, $true); break }
+            'FE-FF*'     { $encoding = [Text.UnicodeEncoding]::new($true, $true, $true); break }
+        }
+        $stream = [IO.MemoryStream]::new($Bytes)
+        $reader = [IO.StreamReader]::new($stream, $encoding, $false)
+        try { $json = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+        Assert-MdhConfigKeys -Json $json
         try {
-            $config = $json | ConvertFrom-Json -ErrorAction Stop
+            $config = $json | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
         }
         catch {
-            if ($_.FullyQualifiedErrorId -notlike 'KeysWithDifferentCasingInJsonString,*') { throw }
-            $configWithoutConcepts = $json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-            if ($configWithoutConcepts -isnot [System.Collections.IDictionary] -or
-                -not $configWithoutConcepts.Contains('concepts')) { throw }
-            # The aggregate CLI reads the original Concept map, including case-only names.
-            $configWithoutConcepts.Remove('concepts')
-            $config = $configWithoutConcepts | ConvertTo-Json -Depth 100 | ConvertFrom-Json -ErrorAction Stop
+            if ($_.FullyQualifiedErrorId -notlike 'KeysWithDifferentCasingInJsonString,*' -and
+                $_.FullyQualifiedErrorId -notlike 'EmptyKeyInJsonString,*') { throw }
+            $commonConfig = $json | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+            if ($commonConfig -isnot [System.Collections.IDictionary] -or
+                (-not $commonConfig.Contains('concepts') -and -not $commonConfig.Contains('categories'))) { throw }
+            # Python validates the original Concept settings independently of common settings.
+            $commonConfig.Remove('concepts')
+            $commonConfig.Remove('categories')
+            $config = $commonConfig | ConvertTo-Json -Depth 100 | ConvertFrom-Json -ErrorAction Stop
         }
     }
     catch {
@@ -38,6 +113,10 @@ function Read-MdhConfiguration {
 
     if ($config -isnot [pscustomobject] -or $config.paths -isnot [pscustomobject]) {
         throw "config.json の paths は JSON オブジェクトで指定してください。"
+    }
+
+    if ($null -ne $config.todo -and $config.todo -isnot [pscustomobject]) {
+        throw "config.json の todo は JSON オブジェクトで指定してください。"
     }
 
     $configuredRoot = if ($config.paths -and $config.paths.MDH_root) {
@@ -109,17 +188,24 @@ function Initialize-MDH {
     param(
         [Parameter(Mandatory)][string]$MDHRoot,
         [Parameter(Mandatory)][string]$MDHConfig,
-        [switch]$RequireExisting
+        [switch]$RequireExisting,
+        [switch]$AllowInvalidConfiguration
     )
 
-    $config = Read-MdhConfiguration -MDHRoot $MDHRoot -MDHConfig $MDHConfig
+    $script:MDHRoot = [IO.Path]::GetFullPath($MDHRoot)
+    $script:MDHConfigPath = [IO.Path]::GetFullPath($MDHConfig)
+    try {
+        $config = Read-MdhConfiguration -MDHRoot $MDHRoot -MDHConfig $MDHConfig
+    }
+    catch {
+        if (-not $AllowInvalidConfiguration -or $RequireExisting) { throw }
+        Write-Warning $_.Exception.Message
+        return
+    }
     foreach ($dir in @($config.paths.daily, $config.paths.quicknotes, $config.paths.aggregate)) {
         if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
             if ($RequireExisting) { throw "保存先が存在しません: $dir" }
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
     }
-    $script:MDH_CONFIG = $config
-    $script:MDHRoot = $config.paths.MDH_root
-
 }

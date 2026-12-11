@@ -4,6 +4,9 @@ $repo = Join-Path $PSScriptRoot '../..'
 
 Describe 'mdopen Markdown QuickLinks' {
     BeforeEach {
+        function script:Get-MdhConfigContext {
+            [pscustomobject]@{ Root = $script:MDHRoot; Config = $script:MDH_CONFIG }
+        }
         $script:MDHRoot = $TestDrive
         $notes = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         $null = [IO.Directory]::CreateDirectory($notes)
@@ -172,9 +175,9 @@ $code
         [IO.File]::Exists($custom) | Should Be $true
         [IO.File]::Exists($file) | Should Be $false
         $script:MDH_CONFIG.quicklinks.file = 'relative.md'
-        Get-MdhQuickLinksPath | Should Be (Join-Path $TestDrive 'relative.md')
+        Get-MdhQuickLinksPath -Context (Get-MdhConfigContext) | Should Be (Join-Path $TestDrive 'relative.md')
         $script:MDH_CONFIG.quicklinks.file = $custom
-        Get-MdhQuickLinksPath | Should Be $custom
+        Get-MdhQuickLinksPath -Context (Get-MdhConfigContext) | Should Be $custom
         $script:MDH_CONFIG.quicklinks.file = 42
         { mdopen } | Should Throw 'quicklinks.file'
     }

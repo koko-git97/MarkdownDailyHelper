@@ -32,7 +32,9 @@
     "store_dir": "",
     "python": ""
   },
-  "concepts": {},
+  "categories": {
+    "未分類": {"concepts": {}}
+  },
   "tasks": {
 
   }

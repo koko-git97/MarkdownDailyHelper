@@ -16,7 +16,7 @@ Describe 'MDH management commands' {
             todo = @{ file = '{quicknotes}/tasks.md' }
             db = @{ store_dir = '\\server\share'; python = $env:MDH_TEST_PYTHON_EXECUTABLE }
             startup = @{ open_files = @('{todo}', '{previous_daily}') }
-            concepts = @{ Alpha = @{ category = 'Work'; keywords = @('other') } }
+            categories = @{ '未分類' = @{ concepts = @{} }; Work = @{ concepts = @{ Alpha = @{ keywords = @('other') } } } }
             ignored = 'UNLISTED_FIXTURE'
         }
         $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
@@ -50,7 +50,7 @@ Describe 'MDH management commands' {
         finally { Pop-Location; $env:PATH = $oldPath }
     }
 
-    It 'shows session settings with stable arrays and preserves unrelated values on a settings error' {
+    It 'shows current settings with stable arrays and the legacy Raw source and preserves unrelated values on a settings error' {
         $snapshot = Get-FileHash -LiteralPath $configPath
         $answer = @(mdlist -Raw -ErrorAction Stop)
         $answer.Count | Should Be 1
@@ -69,18 +69,24 @@ Describe 'MDH management commands' {
         (Get-FileHash -LiteralPath $configPath).Hash | Should Be $snapshot.Hash
         $configuration.paths.daily = 'edited'
         $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
-        (mdlist config -Raw).result.daily | Should Be (Join-Path $root '日報')
+        (mdlist config -Raw).result.daily | Should Be (Join-Path $root 'edited')
+        (mdlist config -Raw).result.source | Should Be 'session'
         Test-Path -LiteralPath (Join-Path $root 'edited') | Should Be $false
-        $script:MDH_CONFIG.db.store_dir = 'store'
-        $script:MDH_CONFIG.db.python = 'missing.exe'
+        $configuration.db.store_dir = 'store'
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
+        $configuration.db.python = 'missing.exe'
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         (mdlist -Raw).status | Should Be 'success'
         (mdlist -Raw).result.db_store | Should Be (Join-Path $root 'store')
         Test-Path -LiteralPath (Join-Path $root 'store') | Should Be $false
-        $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
+        $configuration.daily.outlook_enabled = $true
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         (mdlist config -Raw).result.outlook_enabled | Should Be $true
-        $script:MDH_CONFIG.daily.outlook_enabled = 'true'
+        $configuration.daily.outlook_enabled = 'true'
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         (mdlist config -Raw).result.outlook_enabled | Should Be $false
-        $script:MDH_CONFIG.startup.open_files = @()
+        $configuration.startup.open_files = @()
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         $result = (mdlist -Raw).result
         ($result.startup_open_files -is [array]) | Should Be $true
         $result.startup_open_files.Count | Should Be 0
@@ -103,7 +109,8 @@ Describe 'MDH management commands' {
         (mdlist type 6>&1 | Out-String) | Should Match '未分類.*0 件'
         (Get-FileHash -LiteralPath $source).Hash | Should Be $hash
         @(Get-ChildItem -LiteralPath (Join-Path $root '10_Aggregate')).Count | Should Be 0
-        $script:MDH_CONFIG.paths.daily = Join-Path $root 'missing'
+        $configuration.paths.daily = Join-Path $root 'missing'
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         (mdlist concept -Raw).status | Should Be 'success'
         $partial = @(mdlist concept -Count -Raw -ErrorAction Stop)
         $partial.Count | Should Be 1
@@ -113,11 +120,36 @@ Describe 'MDH management commands' {
         $failure.Count | Should Be 1
         $failure[0].status | Should Be 'error'
         $failure[0].diagnostics[0].code | Should Be 'DAILY_FAILED'
-        $script:MDH_CONFIG.db.python = 'missing.exe'
+        $configuration.db.python = 'missing.exe'
+        $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath
         (mdlist concept -Raw -ErrorAction Stop).status | Should Be 'error'
         { mdlist config -Count -Raw -ErrorAction Stop } | Should Throw 'concept'
         { mdlist type -Count -Raw -ErrorAction Stop } | Should Throw 'concept'
         { mdlist unknown -Raw -ErrorAction Stop } | Should Throw 'unknown'
+    }
+
+    It 'groups the Concept view without reordering its response and distinguishes missing and zero counts' {
+        $concepts = @(
+            [pscustomobject]@{ name = 'Alpha 日本語'; category = 'Work'; keywords = @('図書') }
+            [pscustomobject]@{ name = 'Beta'; category = 'Other'; keywords = @() }
+            [pscustomobject]@{ name = 'Gamma'; category = 'Work'; keywords = @('整理') }
+        )
+        $response = [pscustomobject]@{
+            target = 'concept'
+            result = [pscustomobject]@{ registered_count = 3; concepts = $concepts }
+        }
+        $plain = @(Write-MdhManagementList $response 6>&1) -join [char]10
+        $plain | Should Match '(?s)Work（2 件）.*Alpha 日本語.*Keywords: 図書.*Gamma'
+        $plain | Should Not Match 'Topic'
+        $concepts[0] | Add-Member NoteProperty topic_count 0
+        $concepts[1] | Add-Member NoteProperty topic_count 2
+        $concepts[2] | Add-Member NoteProperty topic_count $null
+        $count = @(Write-MdhManagementList $response 6>&1) -join [char]10
+        $count | Should Match 'Alpha 日本語.*0 Topic'
+        $count | Should Match 'Gamma.*件数取得失敗'
+        ($response.result.concepts.name -join ',') | Should Be 'Alpha 日本語,Beta,Gamma'
+        $response.result.concepts[0].topic_count | Should Be 0
+        $response.result.concepts[2].topic_count | Should Be $null
     }
 
     It 'reports non-Raw outcomes through information, warning and error streams' {
@@ -139,7 +171,7 @@ Describe 'MDH management commands' {
         $success = @(mdlist concept -ErrorAction Stop 6>&1 3>&1 2>&1)
         $success.Count | Should Be 1
         ($success[0] -is [Management.Automation.InformationRecord]) | Should Be $true
-        $success[0].MessageData | Should Match '登録Concept'
+        $success[0].MessageData | Should Match 'Concept一覧'
         $partial = @(mdlist concept -Count -ErrorAction Stop 6>&1 3>&1 2>&1)
         $partial.Count | Should Be 2
         ($partial[0] -is [Management.Automation.InformationRecord]) | Should Be $true
@@ -157,7 +189,7 @@ Describe 'MDH management commands' {
     }
 
     It 'lists only the documented public commands and delegates help and completion' {
-        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch', 'mdreverse', 'mdrun', 'mdversion', 'mdlist', 'mdhelp'
+        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch', 'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy'
         $list = mdhelp 6>&1 | Out-String
         foreach ($name in $names) {
             $list | Should Match ([regex]::Escape($name))

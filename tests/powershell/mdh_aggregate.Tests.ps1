@@ -1,4 +1,4 @@
-Describe 'mdreverse and mdrun from the production loader' {
+Describe 'mdrun from the production loader' {
     It 'uses Daily Markdown directly, persists registration, protects exports and reports aggregate failures' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
         $root = Join-Path $TestDrive 'MDH aggregate'
         $scripts = Join-Path $root '40_scripts'
@@ -12,7 +12,7 @@ Describe 'mdreverse and mdrun from the production loader' {
             paths = @{ MDH_root = '' }
             todo = @{ file = 'custom-todo.md' }
             db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE; store_dir = 'unused SQLite' }
-            concepts = @{ '既存' = @{ keywords = @('sample'); category = '開発' } }
+            categories = @{ '未分類' = @{ concepts = @{} }; '開発' = @{ concepts = @{ '既存' = @{ keywords = @('sample') } } } }
         } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configuration -Encoding utf8
         . (Join-Path $scripts 'pwsh_scripts/mdh.ps1')
         $month = Join-Path $root '01_Daily/2026/2026-11'
@@ -22,49 +22,64 @@ Describe 'mdreverse and mdrun from the production loader' {
         [IO.File]::WriteAllText($daily, $source)
         $aggregate = Join-Path $root '10_Aggregate'
 
-        mdreverse sample -Register -Type Meeting -ErrorAction SilentlyContinue
-        $LASTEXITCODE | Should Be 2
-        $preview = mdreverse sample -Type ' meeting '
+        @(Get-Command mdreverse -CommandType Function, Alias -ErrorAction SilentlyContinue).Count | Should Be 0
+        (mdrun -Help).Synopsis | Should Match '集約'
+        $beforeBinding = (Get-FileHash -LiteralPath $configuration).Hash
+        (& { try { mdrun -Register sample -Type Meeting -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        (& { try { mdrun -Category 開発 -OutputPath './should-not-exist.md' -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        (& { try { mdrun -Help -Concept sample -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        (& { try { mdrun -Concept sample -Register other -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        (Get-FileHash -LiteralPath $configuration).Hash | Should Be $beforeBinding
+        $preview = mdrun sample -Type ' meeting '
         $LASTEXITCODE | Should Be 0
-        $preview | Should Match '## Meeting'
-        $preview | Should Match '2026-11-23｜sample'
+        $preview | Should Match '(?m)^## 2026-11-23｜Meeting｜sample\r?$'
+        $preview | Should Not Match '(?m)^## Meeting\r?$'
+        @($preview).Count | Should Be 1
+        $preview.Contains([string][char]27) | Should Be $false
         @(Get-ChildItem -LiteralPath $aggregate -File -Recurse).Count | Should Be 0
 
-        mdreverse sample
+        mdrun -Concept sample
         $LASTEXITCODE | Should Be 0
-        $standard = Join-Path $aggregate 'sample.md'
+        $standard = Join-Path $aggregate 'Concept/未分類/sample.md'
         (Test-Path -LiteralPath $standard -PathType Leaf) | Should Be $true
-        (Test-Path -LiteralPath (Join-Path $aggregate 'index.md')) | Should Be $false
+        [IO.File]::ReadAllText($standard) | Should Match '(?m)^## 2026-11-23｜Meeting｜sample\r?$'
+        (Test-Path -LiteralPath (Join-Path $aggregate 'Concept/index.md')) | Should Be $false
 
         Push-Location -LiteralPath $root
         try {
-            mdreverse sample -Type Meeting -OutputPath './report.md'
+            mdrun sample -Type Meeting -OutputPath './report.md'
             $LASTEXITCODE | Should Be 0
             $export = Join-Path $root 'report.md'
             [IO.File]::ReadAllText($export) | Should Match '"kind":"export"'
             $originalExport = [IO.File]::ReadAllText($export)
             foreach ($protectedPath in '00_QuickNotes/protected.md', 'custom-todo.md') {
                 [IO.File]::WriteAllText((Join-Path $root $protectedPath), $originalExport)
-                mdreverse sample -Type Meeting -OutputPath $protectedPath -ErrorAction SilentlyContinue
+                mdrun sample -Type Meeting -OutputPath $protectedPath -ErrorAction SilentlyContinue
                 $LASTEXITCODE | Should Be 4
                 [IO.File]::ReadAllText((Join-Path $root $protectedPath)) | Should Be $originalExport
             }
-            mdreverse sample -Type Review -OutputPath './report.md'
+            mdrun sample -Type Review -OutputPath './report.md'
             $LASTEXITCODE | Should Be 0
             [IO.File]::ReadAllText($export) | Should Match '"type":"Meeting"'
-            mdreverse sample -OutputPath './report.md' -ErrorAction SilentlyContinue
+            mdrun sample -OutputPath './report.md' -ErrorAction SilentlyContinue
             $LASTEXITCODE | Should Be 4
         }
         finally { Pop-Location }
 
-        mdreverse sample -Register
+        mdrun -Register sample
         $LASTEXITCODE | Should Be 0
         $savedConfig = [IO.File]::ReadAllText($configuration) | ConvertFrom-Json
-        $savedConfig.concepts.sample.keywords.Count | Should Be 0
-        $savedConfig.concepts.'既存'.category | Should Be '開発'
-        mdrun
+        $savedConfig.categories.未分類.concepts.sample.keywords.Count | Should Be 0
+        $savedConfig.categories.開発.concepts.'既存'.keywords[0] | Should Be 'sample'
+        $allOutput = @(mdrun 6>&1)
         $LASTEXITCODE | Should Be 0
-        $index = Join-Path $aggregate 'index.md'
+        ($allOutput -join ' ') | Should Match '全Concept.*更新.*index.md'
+        ($allOutput -join ' ') | Should Match '開発'
+        @($allOutput | Where-Object { $_ -isnot [Management.Automation.InformationRecord] }).Count | Should Be 0
+        $again = @(mdrun 6>&1)
+        $LASTEXITCODE | Should Be 0
+        ($again -join ' ') | Should Match '更新 0 / 変更なし 2'
+        $index = Join-Path $aggregate 'Concept/index.md'
         [IO.File]::ReadAllText($index) | Should Match '\[既存\]\('
         if ($IsWindows) {
             $physical = Join-Path $root '物理 集約'
@@ -75,12 +90,12 @@ Describe 'mdreverse and mdrun from the production loader' {
                 $null = New-Item -ItemType Junction -Path $aggregate -Target $physical
                 $null = New-Item -ItemType Directory -Path $exportDirectory
                 $null = New-Item -ItemType Junction -Path $exportAlias -Target $exportDirectory
-                mdreverse sample
+                mdrun sample
                 $LASTEXITCODE | Should Be 0
                 mdrun
                 $LASTEXITCODE | Should Be 0
-                [IO.File]::ReadAllText((Join-Path $physical 'index.md')) | Should Match '\[sample\]\(sample\.md\)'
-                mdreverse sample -OutputPath (Join-Path $exportAlias '報告 書.md')
+                [IO.File]::ReadAllText((Join-Path $physical 'Concept/index.md')) | Should Match '\[sample\]\(未分類/sample\.md\)'
+                mdrun sample -OutputPath (Join-Path $exportAlias '報告 書.md')
                 $LASTEXITCODE | Should Be 0
                 [IO.File]::ReadAllText((Join-Path $exportDirectory '報告 書.md')) | Should Match '"kind":"export"'
 
@@ -96,11 +111,11 @@ assert "Volume{" in os.readlink(sys.argv[2])
 '@
                 & $env:MDH_TEST_PYTHON_EXECUTABLE -B -c $guidJunction (Join-Path $PSScriptRoot '../python/mdh_db') $aggregate $physical
                 $LASTEXITCODE | Should Be 0
-                mdreverse sample
+                mdrun sample
                 $LASTEXITCODE | Should Be 0
                 mdrun
                 $LASTEXITCODE | Should Be 0
-                [IO.File]::ReadAllText((Join-Path $physical 'index.md')) | Should Match '\[sample\]\(sample\.md\)'
+                [IO.File]::ReadAllText((Join-Path $physical 'Concept/index.md')) | Should Match '\[sample\]\(未分類/sample\.md\)'
             }
             finally {
                 if ([IO.Directory]::Exists($exportAlias)) { [IO.Directory]::Delete($exportAlias) }
@@ -108,6 +123,52 @@ assert "Volume{" in os.readlink(sys.argv[2])
                 [IO.Directory]::Move($physical, $aggregate)
             }
         }
+        $today = (Get-Date).Date
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $monday = $today.AddDays(-(([int]$today.DayOfWeek + 6) % 7))
+        $cases = @(
+            @{ Run = { mdrun -Monthly }; Kind = 'Monthly'; Key = $today.ToString('yyyy-MM', $culture) }
+            @{ Run = { mdrun -Monthly 2026-11 }; Kind = 'Monthly'; Key = '2026-11' }
+            @{ Run = { mdrun -Monthly -Previous }; Kind = 'Monthly'; Key = $today.AddMonths(-1).ToString('yyyy-MM', $culture) }
+            @{ Run = { mdrun -Weekly }; Kind = 'Weekly'; Key = $monday.ToString('yyyy-MM-dd', $culture) }
+            @{ Run = { mdrun -Weekly 2026-11-25 }; Kind = 'Weekly'; Key = '2026-11-23' }
+            @{ Run = { mdrun -Weekly -Period 2026-11-25 }; Kind = 'Weekly'; Key = '2026-11-23' }
+            @{ Run = { mdrun -Weekly -Previous }; Kind = 'Weekly'; Key = $monday.AddDays(-7).ToString('yyyy-MM-dd', $culture) }
+            @{ Run = { mdrun -Monthly 2026-11 -Previous:$false }; Kind = 'Monthly'; Key = '2026-11' }
+        )
+        foreach ($case in $cases) {
+            $display = @(& $case.Run 6>&1)
+            $LASTEXITCODE | Should Be 0
+            ($display -join ' ') | Should Match '記録.*Topic.*完了TODO'
+            @($display | Where-Object { $_ -isnot [Management.Automation.InformationRecord] }).Count | Should Be 0
+            (Test-Path -LiteralPath (Join-Path $aggregate "$($case.Kind)/$($case.Key).md") -PathType Leaf) | Should Be $true
+        }
+        [IO.File]::ReadAllText((Join-Path $aggregate 'Weekly/2026-11-23.md')) | Should Match '2026-11-23〜2026-11-29 週次レポート'
+        $beforePeriodErrors = (Get-FileHash -LiteralPath $index).Hash
+        mdrun 2026-11
+        $LASTEXITCODE | Should Be 0
+        mdrun -Concept 2026-11
+        $LASTEXITCODE | Should Be 0
+        @(mdrun 2026-11 -Type Meeting 6>$null).Count | Should Be 0
+        $LASTEXITCODE | Should Be 0
+        foreach ($invalid in @(
+            { mdrun -Weekly:$false -ErrorAction Stop }
+            { mdrun -Monthly 2026-11 -Previous -ErrorAction Stop }
+        )) {
+            (& { try { & $invalid } catch { $_.Exception.Message } }) | Should Match 'Period と Previous'
+            $LASTEXITCODE | Should Be 2
+        }
+        foreach ($invalid in @(
+            { mdrun -Monthly -Weekly -ErrorAction Stop }
+            { mdrun -Monthly -Concept sample -ErrorAction Stop }
+            { mdrun -Period 2026-11 -ErrorAction Stop }
+        )) {
+            (& { try { & $invalid } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        }
+        (& { try { mdrun -Monthly -Foo test -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'NamedParameterNotFound'
+        (Get-FileHash -LiteralPath $index).Hash | Should Be $beforePeriodErrors
+        (Get-Command mdrun).Parameters.ContainsKey('Period') | Should Be $true
+        @(mdhelp mdrun -Examples | Out-String) -join ' ' | Should Match 'mdrun -Monthly'
         $indexHash = (Get-FileHash -LiteralPath $index).Hash
         [IO.File]::WriteAllText($standard, 'personal text')
         mdrun -ErrorAction SilentlyContinue
@@ -115,19 +176,103 @@ assert "Volume{" in os.readlink(sys.argv[2])
         (Get-FileHash -LiteralPath $index).Hash | Should Be $indexHash
         [IO.File]::ReadAllText($standard) | Should Be 'personal text'
 
+        (& { try { mdrun -Concept sample -Category '開発' -ErrorAction Stop } catch { $_.FullyQualifiedErrorId } }) | Should Match 'AmbiguousParameterSet'
+        $beforeCategory = (Get-FileHash -LiteralPath $configuration).Hash
+        mdrun -Register 'ＳＡＭＰＬＥ' -Category '開発' -ErrorAction SilentlyContinue
+        $LASTEXITCODE | Should Be 2
+        (Get-FileHash -LiteralPath $configuration).Hash | Should Be $beforeCategory
+        mdrun -Register '新規' -Category '開発'
+        $LASTEXITCODE | Should Be 0
+        $savedConfig = [IO.File]::ReadAllText($configuration) | ConvertFrom-Json
+        $savedConfig.categories.開発.concepts.新規.keywords.Count | Should Be 0
+
+        $categoryConfig = [IO.File]::ReadAllText($configuration) | ConvertFrom-Json -AsHashtable
+        $categoryConfig.categories['空 の分類'] = @{ concepts = @{} }
+        $categoryConfig.categories['開発'].concepts["日本語 ' 資料"] = @{}
+        $categoryConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configuration -Encoding utf8
+        $categoryConfigHash = (Get-FileHash -LiteralPath $configuration).Hash
+        foreach ($pair in @(
+            @{ Line = 'mdrun 日'; Name = "日本語 ' 資料"; Quoted = "'日本語 '' 資料'" }
+            @{ Line = 'mdrun -Concept 日'; Name = "日本語 ' 資料"; Quoted = "'日本語 '' 資料'" }
+            @{ Line = 'mdrun -Register ＳＡ'; Name = 'sample'; Quoted = "'sample'" }
+            @{ Line = "mdrun -Category '空 "; Name = '空 の分類'; Quoted = "'空 の分類'" }
+            @{ Line = 'mdrun -Register Other -Category 開'; Name = '開発'; Quoted = "'開発'" }
+        )) {
+            $matches = [Management.Automation.CommandCompletion]::CompleteInput($pair.Line, $pair.Line.Length, $null).CompletionMatches
+            $matches.Count | Should Be 1
+            $matches[0].ListItemText | Should BeExactly $pair.Name
+            $matches[0].CompletionText | Should BeExactly $pair.Quoted
+        }
+        $empty = @(mdrun -Category '空 の分類' 6>&1)
+        $LASTEXITCODE | Should Be 0
+        ($empty -join ' ') | Should Match '空 の分類.*0 Concept'
+        ($empty -join ' ') | Should Not Match 'Concept/index.md'
+        mdrun -Category '存在しない分類' -ErrorAction SilentlyContinue
+        $LASTEXITCODE | Should Be 2
+        mdrun -Category '開発'
+        $LASTEXITCODE | Should Be 0
+        (Get-FileHash -LiteralPath $index).Hash | Should Be $indexHash
+        [IO.File]::ReadAllText($standard) | Should Be 'personal text'
+        (Get-FileHash -LiteralPath $configuration).Hash | Should Be $categoryConfigHash
+
         $caseConfig = [IO.File]::ReadAllText($configuration) | ConvertFrom-Json -AsHashtable
-        $caseConfig.concepts['SAMPLE'] = @{}
+        $caseConfig.categories.未分類.concepts['SAMPLE'] = @{}
         $caseConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configuration -Encoding utf8
         . (Join-Path $scripts 'pwsh_scripts/mdh.ps1')
         mdrun -ErrorAction SilentlyContinue -ErrorVariable collision
-        $LASTEXITCODE | Should Be 1
-        ($collision -join ' ') | Should Match 'collides'
+        $LASTEXITCODE | Should Be 2
+        ($collision -join ' ') | Should Match 'duplicates'
+        $invalidConfigHash = (Get-FileHash -LiteralPath $configuration).Hash
+        $line = 'mdrun -Concept samp'
+        $matches = [Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null).CompletionMatches
+        @($matches | Where-Object ListItemText -eq 'sample').Count | Should Be 0
+        (Get-FileHash -LiteralPath $configuration).Hash | Should Be $invalidConfigHash
         (Get-FileHash -LiteralPath $index).Hash | Should Be $indexHash
 
+        $caseConfig.categories.未分類.concepts.Remove('SAMPLE')
+        $caseConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configuration -Encoding utf8
+
+        $validConfig = [IO.File]::ReadAllText($configuration)
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../../50_settings/templates") -Destination $settings -Recurse
+        $invalidSettingsCases = @(
+            '"concepts":{"A":{},"a":{}}'
+            '"categories":{"":{"concepts":{}}}'
+            '"categories":{"未分類":{"concepts":{}},"Work":{"concepts":{}},"work":{"concepts":{}}}'
+            '"categories":{"未分類":{"concepts":{"Sample":{},"sample":{}}}}'
+            '"categories":{"未分類":{"concepts":{"":{}}}}'
+            '"categories":{"未分類":{"concepts":{"Sample":{"keywords":"wrong"}}}}'
+        )
+        foreach ($invalidSettings in $invalidSettingsCases) {
+            $invalidConfig = '{"paths":{},"db":{"store_dir":"independent-db"},"daily":{"template":"50_settings/templates/DailyTemplate.md","update_links":false},"todo":{"file":"00_QuickNotes/test-todo.md"},' + $invalidSettings + '}'
+            [IO.File]::WriteAllText($configuration, $invalidConfig)
+            $configHash = (Get-FileHash -LiteralPath $configuration).Hash
+            . (Join-Path $scripts 'pwsh_scripts/mdh.ps1')
+            (mdlist config -Raw).status | Should Be 'success'
+            (mdlist concept -Raw).status | Should Be 'error'
+            mdrun -ErrorAction SilentlyContinue
+            $LASTEXITCODE | Should Be 2
+            function Open-IfExist { param([string]$Path) }
+            daily '2026-11-25'
+            (Test-Path -LiteralPath (Join-Path $month '2026-11-25.md')) | Should Be $true
+            todo
+            $todoFile = Get-MdhTodoPath -Context (Get-MdhConfigContext)
+            (Test-Path -LiteralPath $todoFile) | Should Be $true
+            quicklinks -DateText '2026-11-25'
+            [IO.File]::ReadAllText($todoFile) | Should Match 'MDH:QUICKLINKS:START'
+            md-db -Rebuild -Confirm:$false
+            $LASTEXITCODE | Should Be 0
+            md-db -Sync -Confirm:$false
+            $LASTEXITCODE | Should Be 0
+            (mdsearch sample -Raw).exit_code | Should Be 0
+            (Get-FileHash -LiteralPath $configuration).Hash | Should Be $configHash
+        }
+        [IO.File]::WriteAllText($configuration, $validConfig)
+        . (Join-Path $scripts "pwsh_scripts/mdh.ps1")
+
         [IO.File]::WriteAllText((Join-Path $month '2026-11-24.md'), '# Invalid Daily')
-        mdreverse '追加入力' -Register -ErrorAction SilentlyContinue
+        mdrun -Register '追加入力' -ErrorAction SilentlyContinue
         $LASTEXITCODE | Should Be 4
-        ([IO.File]::ReadAllText($configuration) | ConvertFrom-Json -AsHashtable).concepts.'追加入力'.keywords.Count | Should Be 0
+        ([IO.File]::ReadAllText($configuration) | ConvertFrom-Json -AsHashtable).categories.未分類.concepts.'追加入力'.keywords.Count | Should Be 0
         (Get-FileHash -LiteralPath $index).Hash | Should Be $indexHash
         [IO.File]::ReadAllText($daily) | Should BeExactly $source
         (Test-Path -LiteralPath (Join-Path $root 'unused SQLite')) | Should Be $false

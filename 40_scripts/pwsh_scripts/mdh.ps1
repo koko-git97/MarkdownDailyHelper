@@ -11,7 +11,8 @@ $MDHConfig = Join-Path $MDHRoot "50_settings\config.json"
 $MDHConfigTemplate = Join-Path $MDHRoot "50_settings\config.template.json"
 
 # 初回起動時：テンプレートから設定ファイルを作成
-if (-not (Test-Path -LiteralPath $MDHConfig -PathType Leaf)) {
+$configExisted = Test-Path -LiteralPath $MDHConfig -PathType Leaf
+if (-not $configExisted) {
     if ($RequireExisting) { throw "設定ファイルが存在しません: $MDHConfig" }
     if (-not (Test-Path -LiteralPath $MDHConfigTemplate -PathType Leaf)) {
         throw "設定テンプレートが見つかりません: $MDHConfigTemplate"
@@ -37,10 +38,14 @@ if (-not (Test-Path -LiteralPath $MDHConfig -PathType Leaf)) {
 . (Join-Path $PSScriptRoot "mdh_init.ps1")
 
 # 初期化実行
-Initialize-MDH -MDHRoot $MDHRoot -MDHConfig $MDHConfig -RequireExisting:$RequireExisting
+try {
+    Initialize-MDH -MDHRoot $MDHRoot -MDHConfig $MDHConfig -RequireExisting:$RequireExisting `
+        -AllowInvalidConfiguration:$configExisted -ErrorAction Stop
+}
+catch { throw }
 
 # 起動時だけ使うパス変数を残さない
-Remove-Variable MDHConfig, MDHConfigTemplate
+Remove-Variable MDHConfig, MDHConfigTemplate, configExisted
 
 # 日報機能を読み込む
 . (Join-Path $PSScriptRoot "mdh_daily.ps1")
@@ -49,6 +54,7 @@ Remove-Variable MDHConfig, MDHConfigTemplate
 . (Join-Path $PSScriptRoot "mdh_todo.ps1")
 . (Join-Path $PSScriptRoot "mdh_quicklinks.ps1")
 . (Join-Path $PSScriptRoot "mdh_open.ps1")
+. (Join-Path $PSScriptRoot "mdh_clipboard.ps1")
 . (Join-Path $PSScriptRoot "mdh_db.ps1")
 . (Join-Path $PSScriptRoot "mdh_start.ps1")
 . (Join-Path $PSScriptRoot "mdh_aggregate.ps1")

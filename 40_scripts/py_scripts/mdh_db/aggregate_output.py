@@ -23,9 +23,12 @@ _VOLUME_NAME = re.compile(r"Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\
 _UNC_SHARE = re.compile(r"\\\\[^\\/:*?\"<>|.][^\\/:*?\"<>|]*\\[^\\/:*?\"<>|]+")
 
 
-def generated_bytes(body: str, kind: str, concept: str | None = None, type_filter: str | None = None) -> bytes:
+def generated_bytes(body: str, kind: str, concept: str | None = None, type_filter: str | None = None,
+                    *, period: str | None = None) -> bytes:
     metadata = {"version": 1, "kind": kind}
-    if kind != "index":
+    if kind in ("monthly", "weekly"):
+        metadata["period"] = period
+    elif kind != "index":
         metadata.update(concept=concept, type=type_filter)
     # Keep arbitrary Concept/Type text from closing the HTML comment.
     payload = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
@@ -47,6 +50,8 @@ def assert_owner(raw: bytes, expected: bytes) -> None:
         found["type"] = normalize(found["type"].strip())
         owner["type"] = normalize(owner["type"].strip())
     if found != owner:
+        if "period" in owner:
+            raise AggregateError("Generated file belongs to another kind, period or version")
         raise AggregateError("Generated file belongs to another Concept, Type, kind or version")
 
 
@@ -265,6 +270,20 @@ def _physically_within(path, root):
         return True
     location = _location(root)
     return any(_location(ancestor) == location for ancestor in (path, *path.parents))
+
+
+def assert_output_spelling(path: Path, root: Path) -> None:
+    """Check existing siblings along a fixed output path."""
+    parent = root
+    for name in path.relative_to(root).parts:
+        try:
+            with os.scandir(parent) as siblings:
+                for sibling in siblings:
+                    if sibling.name != name and normalize(sibling.name) == normalize(name):
+                        raise AggregateError(f"Output path {parent / name} collides with {parent / sibling.name}")
+        except FileNotFoundError:
+            return
+        parent /= name
 
 
 class OutputDirectory:
