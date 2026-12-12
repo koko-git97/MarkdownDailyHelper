@@ -72,8 +72,10 @@ Describe 'mdstart' {
             $script:startupDbResponses[$Operation]
         }
         Mock Open-IfExist {
-            if ($Path -eq $script:startupOpenFailure) { throw 'VS Code launch failed' }
-            $script:startupOpened.Add($Path)
+            if ($script:startupOpenFailure -and $script:startupOpenFailure -in $Path) {
+                throw 'VS Code launch failed'
+            }
+            foreach ($targetPath in $Path) { $script:startupOpened.Add($targetPath) }
         }
     }
 
@@ -127,6 +129,40 @@ Describe 'mdstart' {
         $display | Should Match '(?m)^VS Code\s+-\s+Skipped$'
         (& $snapshot) | Should Be $filesBefore
         ($script:MDH_CONFIG | ConvertTo-Json -Depth 10 -Compress) | Should Be $configBefore
+    }
+
+    It 'shows detailed profiling only when requested and does not expose paths or Markdown content' {
+        $detailed = (mdstart -ProfileDetail -NoOpen -SkipDb 6>&1) -join "`n"
+        $detailed | Should Match '(?m)^\[Detailed Performance Profile\]$'
+        $detailed | Should Match '(?m)^Daily lists\s+\d+ calls \| \d+ files \| \d+ dates \| \d+(\.\d+)? ms$'
+        $detailed | Should Match '(?m)^Daily root checks \d+$'
+        $detailed | Should Match '(?m)^Daily files\s+\d+ reads / \d+(\.\d+)? ms \| \d+ writes / \d+(\.\d+)? ms$'
+        $detailed | Should Match '(?m)^TODO files\s+\d+ reads / \d+(\.\d+)? ms \| \d+ writes / \d+(\.\d+)? ms$'
+        $detailed | Should Match '(?m)^Quick Links\s+1 calls \| \d+(\.\d+)? ms$'
+        $detailed | Should Match '(?m)^VS Code\s+0 targets \| 0 CLI calls \|'
+        $detailed | Should Not Match ([regex]::Escape($script:MDHRoot))
+        $detailed | Should Not Match 'routine item'
+
+        $standard = (mdstart -Profile -NoOpen -SkipDb 6>&1) -join "`n"
+        $standard | Should Not Match 'Detailed Performance Profile'
+    }
+
+    It 'reuses the post-Daily date list for TODO, Quick Links and startup display' {
+        $previousPath = Set-TestStartupDaily -DateText '2026-11-21' -Content '# Previous'
+
+        $output = (mdstart -ProfileDetail 6>&1) -join "`n"
+
+        $output | Should Match '(?m)^Daily lists\s+1 calls \| 1 files \| 1 dates \|'
+        $script:startupOpened.Count | Should Be 3
+        $script:startupOpened[1] | Should Be $previousPath
+        $script:startupOpened[2] | Should Be (Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate)
+        $todoPath = Get-MdhTodoPath -Context (Get-MdhConfigContext)
+        $todoContent = [IO.File]::ReadAllText($todoPath)
+        $todayPath = Get-MdhDailyPath -Context (Get-MdhConfigContext) -DateText $script:startupDate
+        $previousLink = Get-MdhQuickLink -SourcePath $todoPath -TargetPath $previousPath -Label '前日のログ'
+        $latestLink = Get-MdhQuickLink -SourcePath $todoPath -TargetPath $todayPath -Label '完了タスクの記録'
+        $todoContent | Should Match ([regex]::Escape($previousLink))
+        $todoContent | Should Match ([regex]::Escape($latestLink))
     }
 
     It 'displays elapsed time and preserves an unexpected terminating error' {
@@ -203,14 +239,16 @@ Describe 'mdstart' {
     }
 
     It 'stops TODO and DB when the Daily template is missing and opens existing files' {
-        $script:MDH_CONFIG.startup.open_files = @('{quicknotes}', '{today_daily}')
+        $previousPath = Set-TestStartupDaily -DateText '2026-11-21' -Content '# Previous'
+        $script:MDH_CONFIG.startup.open_files = @('{quicknotes}', '{previous_daily}', '{today_daily}')
         $script:MDH_CONFIG.daily.template = Join-Path $script:MDHRoot 'missing-template.md'
         $output = (mdstart -Profile 3>&1 6>&1) -join "`n"
         $output | Should Match 'Daily \| 失敗'
         $output | Should Match '省略（Daily 失敗）'
         (Test-Path -LiteralPath (Get-MdhTodoPath -Context (Get-MdhConfigContext))) | Should Be $false
         $script:startupCalls.Count | Should Be 0
-        $script:startupOpened.Count | Should Be 1
+        $script:startupOpened.Count | Should Be 2
+        $script:startupOpened[1] | Should Be $previousPath
         $output | Should Match '(?m)^Daily\s+\d+ ms\s+Failed$'
         $output | Should Match '(?m)^TODO\s+-\s+Skipped$'
         $output | Should Match '(?m)^DB Status\s+-\s+Skipped$'
@@ -335,7 +373,7 @@ Describe 'mdstart' {
         $output | Should Match 'Daily \| (完了|新規作成|更新|対象ファイルに変更なし|警告付き完了)'
         $output | Should Match 'TODO \| ルーティン追加'
         $output | Should Match 'rebuild 完了'
-        $output | Should Match 'VS Code \| 表示要求 1 件、警告 1 件'
+        $output | Should Match 'VS Code \| 表示要求 0 件、警告 2 件'
         $output | Should Match '警告付き完了'
     }
 
@@ -461,7 +499,10 @@ Describe 'mdstart file display' {
         $notes = Join-Path $cli '日本語 O''Brien [1] {literal} & (notes)'
         Ensure-Directory -Path $notes
         $note = Join-Path $notes '100% %MDH_TEST_CLI_MARKER%.md'
+        $otherNote = Join-Path $notes '別ノート & 50%.md'
+        $profileDetail = New-MdhStartupProfileDetail
         [IO.File]::WriteAllText($note, '# Fixture')
+        [IO.File]::WriteAllText($otherNote, '# Fixture')
         $log = Join-Path $cli 'argv.json'
         [IO.File]::WriteAllText((Join-Path $cli 'argv.py'),
             'import json, os, pathlib, sys; pathlib.Path(os.environ["MDH_TEST_CODE_LOG"]).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")')
@@ -473,7 +514,10 @@ Describe 'mdstart file display' {
         ))
         $script:MDH_CONFIG = @{
             paths = @{ quicknotes = $notes }
-            startup = @{ open_files = @('{quicknotes}\100% %MDH_TEST_CLI_MARKER%.md') }
+            startup = @{ open_files = @(
+                '{quicknotes}\100% %MDH_TEST_CLI_MARKER%.md'
+                '{quicknotes}\別ノート & 50%.md'
+            ) }
         }
         $originalPath = $env:PATH
         $originalLog = $env:MDH_TEST_CODE_LOG
@@ -482,11 +526,15 @@ Describe 'mdstart file display' {
             $env:PATH = "$cli;$originalPath"
             $env:MDH_TEST_CODE_LOG = $log
             $env:MDH_TEST_CLI_MARKER = 'expanded'
-            (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23') | Should Be 'Requested 1 item'
+            (Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23' `
+                -ProfileDetail $profileDetail) | Should Be 'Requested 2 items'
             $arguments = Get-Content -Raw -LiteralPath $log | ConvertFrom-Json -NoEnumerate
-            $arguments.Count | Should Be 2
+            $arguments.Count | Should Be 3
             $arguments[0] | Should Be '--reuse-window'
             $arguments[1] | Should Be $note
+            $arguments[2] | Should Be $otherNote
+            $profileDetail.OpenTargets | Should Be 2
+            $profileDetail.OpenCliCalls | Should Be 1
         }
         finally {
             $env:PATH = $originalPath
@@ -508,7 +556,7 @@ Describe 'mdstart file display' {
         }
         [IO.File]::WriteAllLines((Join-Path $TestDrive 'code.cmd'), @(
             '@echo off'
-            'echo %~1^|%~2>> "%MDH_TEST_CODE_LOG%"'
+            'echo %~1^|%~2^|%~3>> "%MDH_TEST_CODE_LOG%"'
         ))
         $originalPath = $env:PATH
         $originalLog = $env:MDH_TEST_CODE_LOG
@@ -522,8 +570,8 @@ Describe 'mdstart file display' {
             $env:MDH_TEST_CODE_LOG = $originalLog
         }
         $result | Should Be 'Requested 2 items, 1 warning'
-        ($([IO.File]::ReadAllLines($log)) -join "`n") |
-            Should Be "--reuse-window|$todoPath`n--reuse-window|$notesPath"
+        @([IO.File]::ReadAllLines($log)).Count | Should Be 1
+        [IO.File]::ReadAllText($log).Trim() | Should Be "--reuse-window|$todoPath|$notesPath"
     }
 
     It 'warns without counting a file removed between path resolution and launch' {
@@ -531,8 +579,10 @@ Describe 'mdstart file display' {
         $script:startupVanishingFile = Join-Path $TestDrive 'vanishing.md'
         $script:startupFileChecks = 0
         [IO.File]::WriteAllText($script:startupVanishingFile, '# Temporary file')
+        $survivingFile = Join-Path $TestDrive 'surviving.md'
+        [IO.File]::WriteAllText($survivingFile, '# Still here')
         $script:MDH_CONFIG = [pscustomobject]@{
-            startup = [pscustomobject]@{ open_files = @('vanishing.md') }
+            startup = [pscustomobject]@{ open_files = @('vanishing.md', 'surviving.md') }
         }
         Mock Test-Path {
             $script:startupFileChecks++
@@ -541,15 +591,30 @@ Describe 'mdstart file display' {
             }
             [IO.File]::Exists($LiteralPath)
         } -ParameterFilter { $LiteralPath -eq $script:startupVanishingFile }
-        Mock Start-Process {}
+        $log = Join-Path $TestDrive 'code.log'
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
+        [IO.File]::WriteAllLines((Join-Path $TestDrive 'code.cmd'), @(
+            '@echo off'
+            'echo %~1^|%~2>> "%MDH_TEST_CODE_LOG%"'
+        ))
+        $originalPath = $env:PATH
+        $originalLog = $env:MDH_TEST_CODE_LOG
+        $env:PATH = "$TestDrive;$originalPath"
+        $env:MDH_TEST_CODE_LOG = $log
 
         $warnings = @()
-        $result = Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23' -WarningVariable warnings 3>$null
+        try {
+            $result = Open-MdhStartupFiles -Context (Get-MdhConfigContext) -DateText '2026-11-23' -WarningVariable warnings 3>$null
+        }
+        finally {
+            $env:PATH = $originalPath
+            $env:MDH_TEST_CODE_LOG = $originalLog
+        }
 
-        $result | Should Be 'Requested 0 items, 1 warning'
+        $result | Should Be 'Requested 1 item, 1 warning'
         $warnings.Count | Should Be 1
         $warnings[0].Message | Should Match '起動直前.*vanishing\.md'
-        Assert-MockCalled Start-Process -Times 0 -Exactly -Scope It
+        [IO.File]::ReadAllText($log).Trim() | Should Be "--reuse-window|$survivingFile"
         @(Open-IfExist -Path $script:startupVanishingFile 3>&1).Count | Should Be 0
     }
 }

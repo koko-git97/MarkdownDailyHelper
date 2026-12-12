@@ -32,13 +32,16 @@ function Get-MdhQuickLinkContent {
 
         [Parameter(Mandatory)]
         [string]$DateText,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
     $targetDate = ConvertTo-MdhDailyDate -DateText $DateText
     $year = $targetDate.ToString('yyyy', [System.Globalization.CultureInfo]::InvariantCulture)
-    $todayPath = Get-MdhDailyPath -Context $Context -DateText $DateText
-    $previousDate = Get-MdhLastDailyDate -Context $Context -BeforeDate $DateText
+    $todayPath = Get-MdhDailyPath -Context $Context -DateText $DateText -ProfileDetail $ProfileDetail
+    $previousDate = Get-MdhLastDailyDate -Context $Context -BeforeDate $DateText `
+        -DailyDates $DailyDates -ProfileDetail $ProfileDetail
     if (-not $previousDate) {
         $previousDate = $targetDate.AddDays(-1).ToString(
             'yyyy-MM-dd',
@@ -51,11 +54,12 @@ function Get-MdhQuickLinkContent {
     $links.Add((Get-MdhQuickLink -SourcePath $TodoPath -TargetPath $todayPath -Label '今日のログ'))
     $links.Add((Get-MdhQuickLink `
             -SourcePath $TodoPath `
-            -TargetPath (Get-MdhDailyPath -Context $Context -DateText $previousDate) `
+            -TargetPath (Get-MdhDailyPath -Context $Context -DateText $previousDate -ProfileDetail $ProfileDetail) `
             -Label '前日のログ'))
 
     $archivePath = Join-Path $Context.Root "$year\todo_archive\todo_arc.md"
-    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $DateText
+    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $DateText `
+        -DailyDates $DailyDates -ProfileDetail $ProfileDetail
     if ($latestDaily -or (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
         $links.Add('')
         $links.Add('### 🗂️ 管理')
@@ -166,15 +170,24 @@ function Update-MdhQuickLinks {
         [string]$DateText = (Get-Date -Format 'yyyy-MM-dd'),
 
         [ref]$Result,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
     if (-not $PSBoundParameters.ContainsKey('Path')) { $Path = Get-MdhTodoPath -Context $Context }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Quick Links の更新対象がありません。先に todo を実行してください: $Path"
     }
+    $quickLinkContentArguments = @{
+        Context        = $Context
+        TodoPath       = $Path
+        DateText       = $DateText
+        ProfileDetail  = $ProfileDetail
+    }
+    if ($DailyDates -is [array]) { $quickLinkContentArguments.DailyDates = $DailyDates }
 
-    $file = Read-MdhTextFile -Path $Path
+    $file = Read-MdhTodoTextFile -Path $Path -ProfileDetail $ProfileDetail
     $document = ConvertTo-MdhTodoLines -Content $file.Content
     $lines = $document.Lines
 
@@ -225,7 +238,7 @@ function Update-MdhQuickLinks {
             }
         }
 
-        $generatedLinks = @(Get-MdhQuickLinkContent -Context $Context -TodoPath $Path -DateText $DateText)
+        $generatedLinks = @(Get-MdhQuickLinkContent @quickLinkContentArguments)
         $start = $startIndexes[0] + 1
         $updatedContent = Edit-MdhTodoLines -Content $file.Content -Document $document -Start $start `
             -Count ($endIndexes[0] - $start) -Lines $generatedLinks
@@ -236,7 +249,7 @@ function Update-MdhQuickLinks {
             return
         }
 
-        $generatedLinks = @(Get-MdhQuickLinkContent -Context $Context -TodoPath $Path -DateText $DateText)
+        $generatedLinks = @(Get-MdhQuickLinkContent @quickLinkContentArguments)
         $block = @($startMarker) + $generatedLinks + @($endMarker)
         if ($quickLinkHeaders.Count -eq 0) {
             if ($lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1])) {
@@ -263,11 +276,12 @@ function Update-MdhQuickLinks {
 
     $saveResult = '変更なし'
     if ($updatedContent -cne $file.Content) {
-        Write-MdhTextFile `
+        Write-MdhTodoTextFile `
             -Path $Path `
             -Content $updatedContent `
             -Utf8Bom:$file.HasUtf8Bom `
-            -ExpectedHash $file.Hash
+            -ExpectedHash $file.Hash `
+            -ProfileDetail $ProfileDetail
         $saveResult = '更新'
     }
     if ($Result) { $Result.Value = $saveResult }

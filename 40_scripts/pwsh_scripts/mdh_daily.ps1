@@ -26,7 +26,7 @@ function ConvertTo-MdhDailyDate {
 
 # configから日報の保存先ディレクトリを取得
 function Get-MdhDailyRoot {
-    param($Context)
+    param($Context, [System.Collections.IDictionary]$ProfileDetail)
 
     if (-not $Context.Config -or
         -not $Context.Config.paths -or
@@ -35,11 +35,27 @@ function Get-MdhDailyRoot {
     }
 
     $dailyRoot = [System.IO.Path]::GetFullPath([string]$Context.Config.paths.daily)
+    if ($ProfileDetail) { $ProfileDetail.DailyRootChecks++ }
     if (-not (Test-Path -LiteralPath $dailyRoot -PathType Container)) {
         throw "日報の保存先ディレクトリがありません: $dailyRoot"
     }
 
     return $dailyRoot
+}
+
+function Get-MdhDailyPathFromRoot {
+    param(
+        [Parameter(Mandatory)]
+        [string]$DailyRoot,
+        [Parameter(Mandatory)]
+        [string]$DateText
+    )
+
+    $targetDate = ConvertTo-MdhDailyDate -DateText $DateText
+    $year = $targetDate.ToString('yyyy', [System.Globalization.CultureInfo]::InvariantCulture)
+    $month = $targetDate.ToString('yyyy-MM', [System.Globalization.CultureInfo]::InvariantCulture)
+
+    return Join-Path $DailyRoot (Join-Path $year (Join-Path $month "$DateText.md"))
 }
 
 # 指定された日付の yyyy-MM-dd 形式の文字列に対応する日報ファイルのパスを取得
@@ -49,41 +65,53 @@ function Get-MdhDailyPath {
         [Parameter(Position = 0)]
         [Alias('Date')]
         [string]$DateText = (Get-Date -Format 'yyyy-MM-dd'),
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
-    $targetDate = ConvertTo-MdhDailyDate -DateText $DateText
-    $dailyRoot = Get-MdhDailyRoot -Context $Context
-    $year = $targetDate.ToString('yyyy', [System.Globalization.CultureInfo]::InvariantCulture)
-    $month = $targetDate.ToString('yyyy-MM', [System.Globalization.CultureInfo]::InvariantCulture)
-
-    return Join-Path $dailyRoot (Join-Path $year (Join-Path $month "$DateText.md"))
+    $dailyRoot = Get-MdhDailyRoot -Context $Context -ProfileDetail $ProfileDetail
+    return Get-MdhDailyPathFromRoot -DailyRoot $dailyRoot -DateText $DateText
 }
 
 # 既存の日報ファイルのうち、日付形式のファイル名を持つものを取得し、yyyy-MM-dd 形式の文字列として返す
 function Get-MdhExistingDailyDates {
-    param($Context)
+    param($Context, [System.Collections.IDictionary]$ProfileDetail)
 
-    $dailyRoot = Get-MdhDailyRoot -Context $Context
-    $dates = foreach ($file in Get-ChildItem -LiteralPath $dailyRoot -Filter '*.md' -File -Recurse -ErrorAction Stop) {
-        if ($file.BaseName -notmatch '^\d{4}-\d{2}-\d{2}$') {
-            continue
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    $filesExamined = 0
+    try {
+        $dailyRoot = Get-MdhDailyRoot -Context $Context -ProfileDetail $ProfileDetail
+        $dates = foreach ($file in Get-ChildItem -LiteralPath $dailyRoot -Filter '*.md' -File -Recurse -ErrorAction Stop) {
+            $filesExamined++
+            if ($file.BaseName -notmatch '^\d{4}-\d{2}-\d{2}$') {
+                continue
+            }
+
+            try {
+                $date = ConvertTo-MdhDailyDate -DateText $file.BaseName
+            }
+            catch {
+                continue
+            }
+
+            # 年/月ディレクトリとファイル名が日付に一致するファイルだけを採用する。
+            if ($file.FullName -ieq (Get-MdhDailyPathFromRoot -DailyRoot $dailyRoot -DateText $file.BaseName)) {
+                $date.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+            }
         }
 
-        try {
-            $date = ConvertTo-MdhDailyDate -DateText $file.BaseName
-        }
-        catch {
-            continue
-        }
-
-        # 年/月ディレクトリとファイル名が日付に一致するファイルだけを採用する。
-        if ($file.FullName -ieq (Get-MdhDailyPath -Context $Context -DateText $file.BaseName)) {
-            $date.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+        $result = @($dates | Sort-Object -Unique)
+        if ($ProfileDetail) { $ProfileDetail.DailyListEntries += $result.Count }
+        return $result
+    }
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.DailyListCalls++
+            $ProfileDetail.DailyListFiles += $filesExamined
+            $ProfileDetail.DailyListMs += $timer.Elapsed.TotalMilliseconds
         }
     }
-
-    return @($dates | Sort-Object -Unique)
 }
 
 # 指定された日付より前に存在する日報のうち、最も新しい日付を取得する
@@ -92,14 +120,23 @@ function Get-MdhLastDailyDate {
     param(
         [Parameter(Mandatory)]
         [string]$BeforeDate,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
     $dateText = (ConvertTo-MdhDailyDate -DateText $BeforeDate).ToString(
         'yyyy-MM-dd',
         [System.Globalization.CultureInfo]::InvariantCulture
     )
-    $dates = @(Get-MdhExistingDailyDates -Context $Context | Where-Object { $_ -lt $dateText } | Sort-Object -Descending)
+    $existingDates = if ($PSBoundParameters.ContainsKey('DailyDates') -and $DailyDates -is [array]) {
+        @($DailyDates)
+    }
+    else {
+        @(Get-MdhExistingDailyDates -Context $Context -ProfileDetail $ProfileDetail)
+    }
+    $dates = @($existingDates |
+        Where-Object { $_ -lt $dateText } | Sort-Object -Descending)
 
     if ($dates.Count -gt 0) {
         return $dates[0]
@@ -114,14 +151,23 @@ function Get-MdhNextDailyDate {
     param(
         [Parameter(Mandatory)]
         [string]$AfterDate,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
     $dateText = (ConvertTo-MdhDailyDate -DateText $AfterDate).ToString(
         'yyyy-MM-dd',
         [System.Globalization.CultureInfo]::InvariantCulture
     )
-    $dates = @(Get-MdhExistingDailyDates -Context $Context | Where-Object { $_ -gt $dateText } | Sort-Object)
+    $existingDates = if ($PSBoundParameters.ContainsKey('DailyDates') -and $DailyDates -is [array]) {
+        @($DailyDates)
+    }
+    else {
+        @(Get-MdhExistingDailyDates -Context $Context -ProfileDetail $ProfileDetail)
+    }
+    $dates = @($existingDates |
+        Where-Object { $_ -gt $dateText } | Sort-Object)
 
     if ($dates.Count -gt 0) {
         return $dates[0]
@@ -137,7 +183,8 @@ function Resolve-MdhDailyDate {
         [string]$DateText = (Get-Date -Format 'yyyy-MM-dd'),
 
         [switch]$Prev,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
     $referenceDate = ConvertTo-MdhDailyDate -DateText $DateText
@@ -147,7 +194,7 @@ function Resolve-MdhDailyDate {
     )
 
     if ($Prev) {
-        $previousDateText = Get-MdhLastDailyDate -Context $Context -BeforeDate $referenceDateText
+        $previousDateText = Get-MdhLastDailyDate -Context $Context -BeforeDate $referenceDateText -ProfileDetail $ProfileDetail
         if (-not $previousDateText) {
             Write-Warning "基準日 $referenceDateText より前の日報はありません。"
             return $null
@@ -176,11 +223,13 @@ function Get-MdhDailyNavigation {
         [string]$PreviousDate,
 
         [string]$NextDate,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
     $links = [System.Collections.Generic.List[string]]::new()
-    $targetPath = Get-MdhDailyPath -Context $Context -DateText $TargetDate.ToString('yyyy-MM-dd')
+    $targetPath = Get-MdhDailyPath -Context $Context -DateText $TargetDate.ToString('yyyy-MM-dd') `
+        -ProfileDetail $ProfileDetail
     $targetDirectory = Split-Path -Parent $targetPath
 
     foreach ($direction in @(
@@ -192,7 +241,7 @@ function Get-MdhDailyNavigation {
             continue
         }
 
-        $linkedPath = Get-MdhDailyPath -Context $Context -DateText $direction.DateText
+        $linkedPath = Get-MdhDailyPath -Context $Context -DateText $direction.DateText -ProfileDetail $ProfileDetail
         $relativePath = [System.IO.Path]::GetRelativePath($targetDirectory, $linkedPath).Replace('\', '/')
         $links.Add("[$($direction.Arrow) $($direction.DateText)]($relativePath)")
     }
@@ -235,13 +284,15 @@ function Get-MdhOutlookAppointments {
                 $end = [datetime]$item.End
                 if ($end -le $day -and -not ($start -eq $end -and $start -eq $day)) { continue }
                 # olMeetingCanceled, olMeetingReceivedAndCanceled, olResponseDeclined
-                if ($item.MeetingStatus -in 5, 7 -or $item.ResponseStatus -eq 4) { continue }
+                $meetingStatus = [int]$item.MeetingStatus
+                if ($meetingStatus -in 5, 7 -or $item.ResponseStatus -eq 4) { continue }
                 $appointments.Add([pscustomobject]@{
                     Subject = [string]$item.Subject
                     Start = $start
                     End = $end
                     AllDayEvent = [bool]$item.AllDayEvent
                     Location = [string]$item.Location
+                    MeetingStatus = $meetingStatus
                 })
             }
             finally {
@@ -267,6 +318,20 @@ function ConvertTo-MdhOutlookMarkdownText {
     return [regex]::Replace($line, '[\\\x60*_\[\]~|!]', '\$0')
 }
 
+function ConvertTo-MdhOutlookInlineCode {
+    param([string]$Text)
+
+    $line = ($Text -replace '[\p{Cc}\p{Zl}\p{Zp}]+', ' ').Trim()
+    if (-not $line) { return '' }
+
+    $longestRun = 0
+    foreach ($match in [regex]::Matches($line, '`+')) {
+        $longestRun = [Math]::Max($longestRun, $match.Length)
+    }
+    $delimiter = '`' * ($longestRun + 1)
+    return '{0}{1}{0}' -f $delimiter, $line
+}
+
 function Format-MdhOutlookAppointment {
     param($Appointment)
 
@@ -283,19 +348,24 @@ function Format-MdhOutlookAppointment {
     }
     else {
         $format = if ($start.Date -eq $end.Date) { 'HH:mm' } else { 'MM/dd HH:mm' }
-        '{0}-{1}' -f $start.ToString($format, $culture), $end.ToString($format, $culture)
+        '[{0} - {1}]' -f $start.ToString($format, $culture), $end.ToString($format, $culture)
     }
 
+    $meetingLabel = switch ([int]$Appointment.MeetingStatus) {
+        0 { '[予約]' }
+        { $_ -in 1, 3 } { '[会議]' }
+        default { throw 'Outlook returned an unsupported MeetingStatus.' }
+    }
     $subject = ConvertTo-MdhOutlookMarkdownText $Appointment.Subject
     if (-not $subject) { $subject = '（件名なし）' }
-    $location = ConvertTo-MdhOutlookMarkdownText $Appointment.Location
+    $location = ConvertTo-MdhOutlookInlineCode $Appointment.Location
     $suffix = if ($location) { " @$location" } else { '' }
-    return "- $period $subject$suffix"
+    return "- $period $meetingLabel $subject$suffix"
 }
 
 function Get-MdhDailyAppointments {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][datetime]$Date, $Context)
+    param([Parameter(Mandatory)][datetime]$Date, $Context, [System.Collections.IDictionary]$ProfileDetail)
 
     $result = [pscustomobject]@{ Status = 'Unavailable'; Appointments = @(); Message = '' }
     $value = $Context.Config.daily.outlook_enabled
@@ -306,17 +376,27 @@ function Get-MdhDailyAppointments {
         return $result
     }
 
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.OutlookCalls++ }
     try {
-        $appointments = @(Get-MdhOutlookAppointments -Date $Date -ErrorAction Stop |
-            Sort-Object @{ Expression = { -not $_.AllDayEvent } }, Start, End, Subject, Location |
-            ForEach-Object { Format-MdhOutlookAppointment $_ })
-        $result.Appointments = $appointments
-        $result.Status = 'Available'
+        try {
+            $appointments = @(Get-MdhOutlookAppointments -Date $Date -ErrorAction Stop |
+                Sort-Object @{ Expression = { -not $_.AllDayEvent } }, Start, End, Subject, Location |
+                ForEach-Object { Format-MdhOutlookAppointment $_ })
+            $result.Appointments = $appointments
+            $result.Status = 'Available'
+        }
+        catch {
+            $result.Message = 'Classic Outlook の既定カレンダーから予定を取得できませんでした。'
+        }
+        return $result
     }
-    catch {
-        $result.Message = 'Classic Outlook の既定カレンダーから予定を取得できませんでした。'
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.OutlookMs += $timer.Elapsed.TotalMilliseconds
+        }
     }
-    return $result
 }
 
 # 予定取得結果を標準化する。
@@ -392,7 +472,8 @@ function New-MdhDailyContent {
         [string]$NextDate,
 
         [string[]]$Appointments = @(),
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
     $templatePath = Get-MdhDailyTemplatePath -Context $Context
@@ -416,7 +497,8 @@ function New-MdhDailyContent {
     $navigation = Get-MdhDailyNavigation -Context $Context `
         -TargetDate $TargetDate `
         -PreviousDate $PreviousDate `
-        -NextDate $NextDate
+        -NextDate $NextDate `
+        -ProfileDetail $ProfileDetail
     $syntax = Get-MdhMarkdownSyntax -Content $template
     $newline = if ($template.Contains("`r`n")) { "`r`n" } else { "`n" }
     $appointmentText = $Appointments -join $newline
@@ -488,13 +570,15 @@ function Update-MdhDailyNavigation {
         [string]$PreviousDate,
 
         [string]$NextDate,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
     $navigation = Get-MdhDailyNavigation -Context $Context `
         -TargetDate $TargetDate `
         -PreviousDate $PreviousDate `
-        -NextDate $NextDate
+        -NextDate $NextDate `
+        -ProfileDetail $ProfileDetail
     $syntax = Get-MdhMarkdownSyntax -Content $Content
     $heading = [regex]::Match($syntax, '(?m)^[ ]{0,3}#{1,6}[ \t]+')
     $headerEnd = if ($heading.Success) { $heading.Index } else { $syntax.Length }
@@ -511,7 +595,8 @@ function Update-MdhDailyNavigation {
             [string]::IsNullOrWhiteSpace($Content.Substring($frontMatter.Length, $region.Start - $frontMatter.Length))) {
             $inside = $Content.Substring($region.InnerStart, $region.InnerLength)
             $validLine = $inside -match '\r?\n\z' -and
-                (Test-MdhDailyNavigationLine -Context $Context -Line ($inside -replace '\r?\n\z', '') -TargetDate $TargetDate)
+                (Test-MdhDailyNavigationLine -Context $Context -Line ($inside -replace '\r?\n\z', '') `
+                    -TargetDate $TargetDate -ProfileDetail $ProfileDetail)
             if (($inside.Length -eq 0 -or $validLine) -and
                 $candidates.Count -eq [int]$validLine) {
                 $replacement = if ($navigation) { $navigation + $region.NewLine } else { '' }
@@ -526,7 +611,8 @@ function Update-MdhDailyNavigation {
         $suffix = $Content.Substring($line.Index + $line.Length)
         if ($heading.Success -and $candidates.Count -eq 1 -and [string]::IsNullOrWhiteSpace($prefix) -and
             $suffix -notmatch '\A[ ]{0,3}(?:=+|-+)[ \t]*(?:\r?\n|\z)' -and
-            (Test-MdhDailyNavigationLine -Context $Context -Line ($line.Value -replace '\r?\n\z', '') -TargetDate $TargetDate)) {
+            (Test-MdhDailyNavigationLine -Context $Context -Line ($line.Value -replace '\r?\n\z', '') `
+                -TargetDate $TargetDate -ProfileDetail $ProfileDetail)) {
             $replacement = if ($navigation) { $navigation + $line.Groups['newline'].Value } else { '' }
             return $Content.Remove($line.Index, $line.Length).Insert($line.Index, $replacement)
         }
@@ -546,7 +632,7 @@ function Update-MdhDailyNavigation {
 }
 
 function Test-MdhDailyNavigationLine {
-    param([string]$Line, [datetime]$TargetDate, $Context)
+    param([string]$Line, [datetime]$TargetDate, $Context, [System.Collections.IDictionary]$ProfileDetail)
 
     $pair = [regex]::Match($Line, '\A(?:\[← (?<previous>[0-9]{4}-[0-9]{2}-[0-9]{2})\]\([^)\r\n]+\)(?: \| (?=\[→)|(?=\z)))?(?:\[→ (?<next>[0-9]{4}-[0-9]{2}-[0-9]{2})\]\([^)\r\n]+\))?\z')
     if (-not $pair.Success -or $Line.Length -eq 0) { return $false }
@@ -559,7 +645,8 @@ function Test-MdhDailyNavigationLine {
         if ($date -and -not [datetime]::TryParseExact($date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture,
                 [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) { return $false }
     }
-    $canonical = Get-MdhDailyNavigation -Context $Context -TargetDate $TargetDate -PreviousDate $previous -NextDate $next
+    $canonical = Get-MdhDailyNavigation -Context $Context -TargetDate $TargetDate `
+        -PreviousDate $previous -NextDate $next -ProfileDetail $ProfileDetail
     return [string]::Equals($Line, $canonical, [StringComparison]::Ordinal)
 }
 
@@ -670,16 +757,27 @@ function Write-MdhDailyFile {
 
         [switch]$Utf8Bom,
 
-        [string]$ExpectedHash
+        [string]$ExpectedHash,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
-    Write-MdhTextFile `
-        -Path $Path `
-        -Content $Content `
-        -CreateNew:$CreateNew `
-        -Utf8Bom:$Utf8Bom `
-        -ExpectedHash $ExpectedHash `
-        -Label '日報'
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.DailyFileWrites++ }
+    try {
+        Write-MdhTextFile `
+            -Path $Path `
+            -Content $Content `
+            -CreateNew:$CreateNew `
+            -Utf8Bom:$Utf8Bom `
+            -ExpectedHash $ExpectedHash `
+            -Label '日報'
+    }
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.DailyFileWriteMs += $timer.Elapsed.TotalMilliseconds
+        }
+    }
 }
 
 # 日報ファイルを読み込み、ファイル情報を取得する
@@ -687,10 +785,21 @@ function Read-MdhDailyFile {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Path
+        [string]$Path,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
-    return Read-MdhTextFile -Path $Path
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.DailyFileReads++ }
+    try {
+        return Read-MdhTextFile -Path $Path
+    }
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.DailyFileReadMs += $timer.Elapsed.TotalMilliseconds
+        }
+    }
 }
 
 
@@ -718,10 +827,12 @@ function Update-MdhDailyFile {
 
         [switch]$NoOpen,
         [ref]$SaveResultForStartup,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
-    $dailyFilePath = Get-MdhDailyPath -Context $Context -DateText $TargetDate.ToString('yyyy-MM-dd')
+    $dailyFilePath = Get-MdhDailyPath -Context $Context -DateText $TargetDate.ToString('yyyy-MM-dd') `
+        -ProfileDetail $ProfileDetail
     Write-Verbose "日報の保存先を確認: $dailyFilePath"
     $isNewFile = -not (Test-Path -LiteralPath $dailyFilePath -PathType Leaf)
     if ($isNewFile -and (Test-Path -LiteralPath $dailyFilePath)) {
@@ -733,7 +844,8 @@ function Update-MdhDailyFile {
         $appointmentResult = $null
         try {
             $appointmentResult = ConvertTo-MdhDailyAppointmentResult -Result (
-                Get-MdhDailyAppointments -Context $Context -Date $TargetDate -ErrorAction Stop
+                Get-MdhDailyAppointments -Context $Context -Date $TargetDate `
+                    -ProfileDetail $ProfileDetail -ErrorAction Stop
             )
         }
         catch {
@@ -754,10 +866,11 @@ function Update-MdhDailyFile {
             -TargetDate $TargetDate `
             -PreviousDate $PreviousDate `
             -NextDate $NextDate `
-            -Appointments $appointments
+            -Appointments $appointments `
+            -ProfileDetail $ProfileDetail
     }
     else {
-        $originalFile = Read-MdhDailyFile -Path $dailyFilePath
+        $originalFile = Read-MdhDailyFile -Path $dailyFilePath -ProfileDetail $ProfileDetail
         $originalContent = $originalFile.Content
         $dailyContent = $originalContent
         $dailyConfig = $Context.Config.daily
@@ -767,13 +880,15 @@ function Update-MdhDailyFile {
                 -Content $dailyContent `
                 -TargetDate $TargetDate `
                 -PreviousDate $PreviousDate `
-                -NextDate $NextDate
+                -NextDate $NextDate `
+                -ProfileDetail $ProfileDetail
         }
 
         if (-not $dailyConfig -or $dailyConfig.update_schedule -ne $false) {
             try {
                 $appointmentResult = ConvertTo-MdhDailyAppointmentResult -Result (
-                    Get-MdhDailyAppointments -Context $Context -Date $TargetDate -ErrorAction Stop
+                    Get-MdhDailyAppointments -Context $Context -Date $TargetDate `
+                        -ProfileDetail $ProfileDetail -ErrorAction Stop
                 )
             }
             catch {
@@ -797,7 +912,8 @@ function Update-MdhDailyFile {
     $saveState = 'Unchanged'
     if ($isNewFile -or $dailyContent -cne $originalContent) {
         if ($isNewFile) {
-            Write-MdhDailyFile -Path $dailyFilePath -Content $dailyContent -CreateNew -Utf8Bom
+            Write-MdhDailyFile -Path $dailyFilePath -Content $dailyContent -CreateNew -Utf8Bom `
+                -ProfileDetail $ProfileDetail
             $saveState = 'Created'
         }
         else {
@@ -805,7 +921,8 @@ function Update-MdhDailyFile {
                 -Path $dailyFilePath `
                 -Content $dailyContent `
                 -Utf8Bom:$originalFile.HasUtf8Bom `
-                -ExpectedHash $originalFile.Hash
+                -ExpectedHash $originalFile.Hash `
+                -ProfileDetail $ProfileDetail
             $saveState = 'Updated'
         }
     }
@@ -834,10 +951,13 @@ function Start-MdhDaily {
 
         [switch]$NoOpen,
         [ref]$SaveResultForStartup,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [ref]$DailyDatesForStartup
     )
 
-    $resolvedDate = Resolve-MdhDailyDate -Context $Context -DateText $DateText -Prev:$Prev
+    $resolvedDate = Resolve-MdhDailyDate -Context $Context -DateText $DateText -Prev:$Prev `
+        -ProfileDetail $ProfileDetail
     if ($null -eq $resolvedDate) {
         return
     }
@@ -846,7 +966,7 @@ function Start-MdhDaily {
         'yyyy-MM-dd',
         [System.Globalization.CultureInfo]::InvariantCulture
     )
-    $dates = @(Get-MdhExistingDailyDates -Context $Context)
+    $dates = @(Get-MdhExistingDailyDates -Context $Context -ProfileDetail $ProfileDetail)
     $earlier = @($dates | Where-Object { $_ -lt $targetDateText } | Select-Object -Last 2)
     $later = @($dates | Where-Object { $_ -gt $targetDateText } | Select-Object -First 2)
     $previousDate = $earlier | Select-Object -Last 1
@@ -858,7 +978,7 @@ function Start-MdhDaily {
         -TargetDate $resolvedDate.TargetDate `
         -PreviousDate $previousDate `
         -NextDate $nextDate `
-        -NoOpen @summaryArguments -ErrorAction Stop -WarningVariable dailyWarnings
+        -NoOpen @summaryArguments -ProfileDetail $ProfileDetail -ErrorAction Stop -WarningVariable dailyWarnings
 
     if ($Context.Config.daily.update_links -ne $false) {
         foreach ($neighbor in @(
@@ -867,20 +987,24 @@ function Start-MdhDaily {
         )) {
             if (-not $neighbor.Date) { continue }
             try {
-                $path = Get-MdhDailyPath -Context $Context -DateText $neighbor.Date
-                $original = Read-MdhDailyFile -Path $path -ErrorAction Stop
+                $path = Get-MdhDailyPath -Context $Context -DateText $neighbor.Date -ProfileDetail $ProfileDetail
+                $original = Read-MdhDailyFile -Path $path -ProfileDetail $ProfileDetail -ErrorAction Stop
                 $content = Update-MdhDailyNavigation -Context $Context -Content $original.Content `
                     -TargetDate (ConvertTo-MdhDailyDate -DateText $neighbor.Date) `
-                    -PreviousDate $neighbor.Previous -NextDate $neighbor.Next -ErrorAction Stop -WarningVariable +dailyWarnings
+                    -PreviousDate $neighbor.Previous -NextDate $neighbor.Next `
+                    -ProfileDetail $ProfileDetail -ErrorAction Stop -WarningVariable +dailyWarnings
                 if ($content -cne $original.Content) {
                     Write-MdhDailyFile -Path $path -Content $content -Utf8Bom:$original.HasUtf8Bom `
-                        -ExpectedHash $original.Hash -ErrorAction Stop
+                        -ExpectedHash $original.Hash -ProfileDetail $ProfileDetail -ErrorAction Stop
                 }
             }
             catch {
                 throw "隣接日報 $($neighbor.Date) のナビゲーション更新に失敗しました。対象日報 $targetDateText は変更済みの場合があります。ファイルを確認してから再実行してください。$($_.Exception.Message)"
             }
         }
+    }
+    if ($null -ne $DailyDatesForStartup) {
+        $DailyDatesForStartup.Value = @($dates + $targetDateText | Sort-Object -Unique)
     }
     if (-not $NoOpen) {
         Open-IfExist -Path (Get-MdhDailyPath -Context $Context -DateText $targetDateText)

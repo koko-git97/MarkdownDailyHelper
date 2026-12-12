@@ -1,3 +1,105 @@
+function Format-MdhAggregateDisplayPath {
+    param(
+        [string]$Path,
+        [string]$Root,
+        [string]$AggregateRoot,
+        [ValidateSet('Concept', 'Monthly', 'Weekly')]
+        [string]$OutputKind,
+        [string]$PeriodKey
+    )
+
+    if (-not [IO.Path]::IsPathFullyQualified($Path)) { return $Path }
+    try {
+        $logicalRoot = Get-MdhDbAbsolutePath -Value $AggregateRoot -Root $Root
+        $logicalRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($logicalRoot))
+    }
+    catch {
+        return $Path
+    }
+
+    $relativePath = $null
+    $segments = $Path -split '[\\/]'
+    switch ($OutputKind) {
+        'Concept' {
+            if ($segments.Count -lt 5 -or $segments[-3] -ne 'Concept' -or
+                [IO.Path]::GetExtension($segments[-1]) -ne '.md' -or $segments[-2] -in '.', '..') {
+                return $Path
+            }
+            $relativePath = Join-Path 'Concept' (Join-Path $segments[-2] $segments[-1])
+        }
+        { $_ -in 'Monthly', 'Weekly' } {
+            if ($segments.Count -lt 3 -or $segments[-2] -ne $OutputKind -or
+                $segments[-1] -cne "$PeriodKey.md") {
+                return $Path
+            }
+            $relativePath = Join-Path $OutputKind $segments[-1]
+        }
+    }
+
+    if (-not $relativePath) { return $Path }
+
+    $normalizedPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
+    $relativeSuffix = '\' + $relativePath.Replace('/', '\')
+    if (-not $normalizedPath.EndsWith($relativeSuffix, [StringComparison]::OrdinalIgnoreCase)) {
+        return $Path
+    }
+
+    $actualRoot = $normalizedPath.Substring(0, $normalizedPath.Length - $relativeSuffix.Length)
+    $actualRoot = [IO.Path]::TrimEndingDirectorySeparator($actualRoot)
+    if (-not $actualRoot) { return $Path }
+
+    $resolveIdentity = {
+        param([string]$Candidate)
+        try {
+            $item = Get-Item -LiteralPath $Candidate -Force -ErrorAction Stop
+            $resolved = $item.ResolveLinkTarget($true)
+            if ($null -ne $resolved) {
+                return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($resolved.FullName))
+            }
+            return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($item.FullName))
+        }
+        catch {
+            return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Candidate))
+        }
+    }
+
+    try {
+        $actualIdentity = & $resolveIdentity $actualRoot
+        $logicalIdentity = & $resolveIdentity $logicalRoot
+        $identityMatches = [string]::Equals($actualIdentity, $logicalIdentity, [StringComparison]::OrdinalIgnoreCase)
+        if (-not $identityMatches -and $actualIdentity -match '^\\\\\?\\Volume\{[^}]+\}\\(.+)$') {
+            $actualVolumeSuffix = $Matches[1]
+            if ($logicalIdentity -match '^[A-Za-z]:[\\/](.+)$') {
+                $logicalDosSuffix = $Matches[1]
+                $identityMatches = [string]::Equals(
+                    $actualVolumeSuffix.Replace('\', '/'),
+                    $logicalDosSuffix.Replace('\', '/'),
+                    [StringComparison]::OrdinalIgnoreCase
+                )
+            }
+        }
+        elseif (-not $identityMatches -and $logicalIdentity -match '^\\\\\?\\Volume\{[^}]+\}\\(.+)$') {
+            $logicalVolumeSuffix = $Matches[1]
+            if ($actualIdentity -match '^[A-Za-z]:[\\/](.+)$') {
+                $actualDosSuffix = $Matches[1]
+                $identityMatches = [string]::Equals(
+                    $logicalVolumeSuffix.Replace('\', '/'),
+                    $actualDosSuffix.Replace('\', '/'),
+                    [StringComparison]::OrdinalIgnoreCase
+                )
+            }
+        }
+        if (-not $identityMatches) {
+            return $Path
+        }
+        return Get-MdhDbAbsolutePath -Value $relativePath -Root $logicalRoot
+    }
+    catch {
+        Write-Verbose "論理表示パスを組み立てられないため、実際のパスを表示します: $($_.Exception.Message)"
+        return $Path
+    }
+}
+
 function Invoke-MdhAggregate {
     [CmdletBinding()]
     param([string]$Operation, [string[]]$Arguments = @(), [string]$WorkingDirectory,
@@ -60,9 +162,12 @@ function Invoke-MdhAggregate {
         if ($result.exit_code -eq 0) {
             $palette = Get-MdhCliPalette
             $record = $result.result
+            $outputKind = if ($Operation -eq 'monthly') { 'Monthly' } else { 'Weekly' }
+            $displayPath = Format-MdhAggregateDisplayPath -Path $record.path -Root $Context.Root `
+                -AggregateRoot $Context.Config.paths.aggregate -OutputKind $outputKind -PeriodKey $record.period.key
             $state = if ($record.changed) { '更新' } else { '変更なし' }
             Write-MdhCliStatus OK "$ScopeLabel $($record.period.key) | 記録 $($record.recorded_days) 日 | Topic $($record.topic_count) 件 | 完了TODO $($record.completion_count) 件 | $state" $palette
-            Write-Host (Format-MdhCliText (ConvertTo-MdhManagementText $record.path) 'link' $palette)
+            Write-Host (Format-MdhCliText (ConvertTo-MdhManagementText $displayPath) 'link' $palette)
         }
     }
     elseif (-not $result.result.markdown) {
@@ -85,8 +190,10 @@ function Invoke-MdhAggregate {
                 }
                 elseif ($entry.path) {
                     $state = if ($entry.changed) { $changed++; '更新' } else { $unchanged++; '変更なし' }
+                    $displayPath = Format-MdhAggregateDisplayPath -Path $entry.path -Root $Context.Root `
+                        -AggregateRoot $Context.Config.paths.aggregate -OutputKind Concept
                     Write-MdhCliStatus OK "$name | $($entry.topics) Topic | $state" $palette $indent
-                    Write-Host (Format-MdhCliText "$indent  $(ConvertTo-MdhManagementText $entry.path)" 'link' $palette)
+                    Write-Host (Format-MdhCliText "$indent  $(ConvertTo-MdhManagementText $displayPath)" 'link' $palette)
                 }
             }
         }

@@ -169,7 +169,7 @@ function Resolve-MdhDbPython {
 }
 
 function Invoke-MdhDbCommand {
-    param([string]$Operation, [string[]]$Arguments = @(), $Context)
+    param([string]$Operation, [string[]]$Arguments = @(), $Context, [System.Collections.IDictionary]$ProfileDetail)
 
     try {
         $settings = Get-MdhDbSettings -Context $Context
@@ -177,14 +177,24 @@ function Invoke-MdhDbCommand {
     catch {
         return New-MdhDbFailure $Operation 2 'INVALID_CONFIG' $_.Exception.Message
     }
+    $environmentTimer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.PythonEnvironmentChecks++ }
     try {
         $python = Resolve-MdhDbPython -Settings $settings
     }
     catch {
         return New-MdhDbFailure $Operation 3 'PYTHON_ENVIRONMENT' $_.Exception.Message
     }
+    finally {
+        if ($environmentTimer) {
+            $environmentTimer.Stop()
+            $ProfileDetail.PythonEnvironmentMs += $environmentTimer.Elapsed.TotalMilliseconds
+        }
+    }
 
     $argumentsToSend = @("--store=$($settings.Store)", "--daily-root=$($settings.Daily)")
+    $processTimer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.DbProcessCalls++ }
     try {
         $response = Invoke-MdhDbProcess -Python $python -Operation $Operation -Arguments ($argumentsToSend + $Arguments)
         foreach ($diagnostic in $response.diagnostics) {
@@ -197,6 +207,12 @@ function Invoke-MdhDbCommand {
     catch {
         $code = if ($Operation -eq 'rebuild') { 6 } else { 4 }
         return New-MdhDbFailure $Operation $code 'PYTHON_PROCESS_FAILED' $_.Exception.Message
+    }
+    finally {
+        if ($processTimer) {
+            $processTimer.Stop()
+            $ProfileDetail.DbProcessMs += $processTimer.Elapsed.TotalMilliseconds
+        }
     }
 }
 

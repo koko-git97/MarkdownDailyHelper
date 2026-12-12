@@ -111,7 +111,9 @@ date: {{DATE}}
                 (New-TestOutlookItem 'キャンセル' '2026-01-02 08:00' '2026-01-02 09:00' $false '' 5),
                 (New-TestOutlookItem '受信キャンセル' '2026-01-02 08:30' '2026-01-02 09:00' $false '' 7),
                 (New-TestOutlookItem '辞退' '2026-01-02 09:00' '2026-01-02 10:00' $false '' 3 4),
-                (New-TestOutlookItem "朝会`r`n<!-- MDH:APPOINTMENTS:END -->" '2026-01-02 09:30' '2026-01-02 10:00' $false '会議室 [A]' 3 2),
+                (New-TestOutlookItem '予約' '2026-01-02 08:00' '2026-01-02 08:30'),
+                (New-TestOutlookItem '会議' '2026-01-02 09:00' '2026-01-02 09:30' $false '' 1),
+                (New-TestOutlookItem "朝会`r`n<!-- MDH:APPOINTMENTS:END -->" '2026-01-02 09:30' '2026-01-02 10:00' $false '会議室 [A] `仮`' 3 2),
                 (New-TestOutlookItem '翌日' '2026-01-03' '2026-01-03 01:00')
             )
         }
@@ -135,8 +137,10 @@ date: {{DATE}}
         $result.Status | Should Be 'Available'
         $items.Filter | Should Be ("[Start] < '{0}' AND [End] >= '{1}'" -f $date.AddDays(1).ToString('g'), $date.ToString('g'))
         ($result.Appointments -join "`n") | Should Be (@(
-            '- [終日 01/01-01/03] 出張', '- [終日] 祝日', '- 01/01 22:00-01/02 01:00 夜間作業', '- 00:00-00:00 瞬間',
-            '- 09:30-10:00 朝会 &lt;\!-- MDH:APPOINTMENTS:END --&gt; @会議室 \[A\]'
+            '- [終日 01/01-01/03] [予約] 出張', '- [終日] [予約] 祝日',
+            '- [01/01 22:00 - 01/02 01:00] [予約] 夜間作業', '- [00:00 - 00:00] [予約] 瞬間',
+            '- [08:00 - 08:30] [予約] 予約', '- [09:00 - 09:30] [会議] 会議',
+            '- [09:30 - 10:00] [会議] 朝会 &lt;\!-- MDH:APPOINTMENTS:END --&gt; @``会議室 [A] `仮```'
         ) -join "`n")
     }
 
@@ -202,6 +206,19 @@ date: {{DATE}}
         ([IO.File]::ReadAllBytes($target)[0..2] -join ',') | Should Be '239,187,191'
     }
 
+    It 'counts only enabled Outlook retrievals in detailed metrics' {
+        $profileDetail = @{ OutlookCalls = 0; OutlookMs = 0.0 }
+        $script:MDH_CONFIG.daily | Add-Member -NotePropertyName outlook_enabled -NotePropertyValue $true
+        Mock Get-MdhOutlookAppointments {}
+
+        $result = Get-MdhDailyAppointments -Context (Get-MdhConfigContext) `
+            -Date ([datetime]'2026-01-02') -ProfileDetail $profileDetail
+
+        $result.Status | Should Be 'Available'
+        $profileDetail.OutlookCalls | Should Be 1
+        ($profileDetail.OutlookMs -ge 0) | Should Be $true
+    }
+
     It 'creates new dailies through daily and mdtoday entry points' {
         Mock Open-IfExist {}
         Mock Get-MdhDailyAppointments {
@@ -241,6 +258,26 @@ date: {{DATE}}
         )
 
         (Get-MdhLastDailyDate -Context (Get-MdhConfigContext) -BeforeDate '2026-01-01') | Should Be '2025-12-31'
+    }
+
+    It 'checks the Daily root once while validating every listed path' {
+        Set-TestMdhDailyFile -DateText '2025-12-30' -Content 'first'
+        Set-TestMdhDailyFile -DateText '2025-12-31' -Content 'second'
+        Set-TestMdhDailyFile -DateText '2026-01-01' -Content 'third'
+        $profileDetail = @{
+            DailyRootChecks = 0
+            DailyListCalls = 0
+            DailyListFiles = 0
+            DailyListEntries = 0
+            DailyListMs = 0.0
+        }
+
+        $dates = @(Get-MdhExistingDailyDates -Context (Get-MdhConfigContext) -ProfileDetail $profileDetail)
+
+        ($dates -join ',') | Should Be '2025-12-30,2025-12-31,2026-01-01'
+        $profileDetail.DailyRootChecks | Should Be 1
+        $profileDetail.DailyListCalls | Should Be 1
+        $profileDetail.DailyListEntries | Should Be 3
     }
 
     It 'selects the previous existing daily through daily -Prev' {

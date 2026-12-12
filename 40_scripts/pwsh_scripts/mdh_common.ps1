@@ -291,15 +291,27 @@ function Open-IfExist {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Path,
+        [string[]]$Path,
 
-        [switch]$RequireCode
+        [switch]$RequireCode,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [ref]$SkippedPaths
     )
 
-    if (-not (Test-Path -LiteralPath $Path)) {
-        if ($RequireCode) {
-            throw "起動直前に表示対象が見つかりません: $Path"
+    $existingPaths = [Collections.Generic.List[string]]::new()
+    foreach ($targetPath in $Path) {
+        if (-not (Test-Path -LiteralPath $targetPath)) {
+            if ($RequireCode) {
+                if ($Path.Count -eq 1 -or $null -eq $SkippedPaths) {
+                    throw "起動直前に表示対象が見つかりません: $targetPath"
+                }
+                $SkippedPaths.Value += $targetPath
+            }
+            continue
         }
+        $existingPaths.Add($targetPath)
+    }
+    if ($existingPaths.Count -eq 0) {
         return
     }
 
@@ -308,40 +320,57 @@ function Open-IfExist {
         if (-not $code) {
             throw 'VS Code の code コマンドが見つかりません。'
         }
-        # Wait for the CLI to submit each request before issuing the next one.
-        if ($IsWindows -and [IO.Path]::GetExtension($code.Source) -in '.cmd', '.bat') {
-            # Expand each value once inside cmd so literal percent signs survive.
-            $start = [Diagnostics.ProcessStartInfo]::new()
-            $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-            $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window "%MDH_START_PATH%""'
-            $start.UseShellExecute = $false
-            $start.RedirectStandardOutput = $true
-            $start.Environment['MDH_START_CODE'] = $code.Source
-            # A final backslash must survive the closing quote at the native boundary.
-            $start.Environment['MDH_START_PATH'] = $Path -replace '(\\+)$', '$1$1'
-            $process = [Diagnostics.Process]::Start($start)
-            try {
-                $null = $process.StandardOutput.ReadToEnd()
-                $process.WaitForExit()
-                $exitCode = $process.ExitCode
+        $timer = if ($ProfileDetail) { [Diagnostics.Stopwatch]::StartNew() }
+        if ($ProfileDetail) { $ProfileDetail.OpenCliCalls++ }
+        try {
+            if ($IsWindows -and [IO.Path]::GetExtension($code.Source) -in '.cmd', '.bat') {
+                $start = [Diagnostics.ProcessStartInfo]::new()
+                $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+                $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window %MDH_START_PATHS%"'
+                $start.UseShellExecute = $false
+                $start.RedirectStandardOutput = $true
+                $start.Environment['MDH_START_CODE'] = $code.Source
+                # Environment expansion keeps literal percent signs from being reparsed by cmd.
+                $quotedPaths = foreach ($targetPath in $existingPaths) {
+                    # Preserve a trailing backslash before each closing quote.
+                    '"' + ($targetPath -replace '(\\+)$', '$1$1') + '"'
+                }
+                $start.Environment['MDH_START_PATHS'] = $quotedPaths -join ' '
+                $process = [Diagnostics.Process]::Start($start)
+                try {
+                    $null = $process.StandardOutput.ReadToEnd()
+                    $process.WaitForExit()
+                    $exitCode = $process.ExitCode
+                }
+                finally {
+                    $process.Dispose()
+                }
             }
-            finally {
-                $process.Dispose()
+            else {
+                $arguments = @('--reuse-window') + $existingPaths.ToArray()
+                & $code.Source @arguments | Out-Null
+                $exitCode = $LASTEXITCODE
+            }
+            if ($exitCode -ne 0) {
+                throw "VS Code の起動要求に失敗しました（終了コード $exitCode）。"
             }
         }
-        else {
-            & $code.Source --reuse-window $Path | Out-Null
-            $exitCode = $LASTEXITCODE
-        }
-        if ($exitCode -ne 0) {
-            throw "VS Code の起動要求に失敗しました（終了コード $exitCode）。"
+        finally {
+            if ($timer) {
+                $timer.Stop()
+                $ProfileDetail.OpenCliMs += $timer.Elapsed.TotalMilliseconds
+            }
         }
     }
     elseif (Get-Command code -ErrorAction SilentlyContinue) {
-        Start-Process -FilePath code -ArgumentList ('"{0}"' -f $Path) -ErrorAction Stop
+        foreach ($targetPath in $existingPaths) {
+            Start-Process -FilePath code -ArgumentList ('"{0}"' -f $targetPath) -ErrorAction Stop
+        }
     }
     else {
-        Start-Process -FilePath $Path -ErrorAction Stop
+        foreach ($targetPath in $existingPaths) {
+            Start-Process -FilePath $targetPath -ErrorAction Stop
+        }
     }
 }
 

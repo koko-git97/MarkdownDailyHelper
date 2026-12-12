@@ -41,6 +41,46 @@ function Get-MdhTodoPath {
     return [System.IO.Path]::GetFullPath($resolved)
 }
 
+function Read-MdhTodoTextFile {
+    param([string]$Path, [System.Collections.IDictionary]$ProfileDetail)
+
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.TodoFileReads++ }
+    try {
+        return Read-MdhTextFile -Path $Path
+    }
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.TodoFileReadMs += $timer.Elapsed.TotalMilliseconds
+        }
+    }
+}
+
+function Write-MdhTodoTextFile {
+    param(
+        [string]$Path,
+        [string]$Content,
+        [switch]$CreateNew,
+        [switch]$Utf8Bom,
+        [string]$ExpectedHash,
+        [System.Collections.IDictionary]$ProfileDetail
+    )
+
+    $timer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.TodoFileWrites++ }
+    try {
+        Write-MdhTextFile -Path $Path -Content $Content -CreateNew:$CreateNew `
+            -Utf8Bom:$Utf8Bom -ExpectedHash $ExpectedHash
+    }
+    finally {
+        if ($timer) {
+            $timer.Stop()
+            $ProfileDetail.TodoFileWriteMs += $timer.Elapsed.TotalMilliseconds
+        }
+    }
+}
+
 # ルーティンファイルの設定パスを絶対パスに解決する。
 function Get-MdhTodoRoutinePath {
     [CmdletBinding()]
@@ -133,7 +173,7 @@ function ConvertFrom-MdhTodoCheckbox {
 # ルーティン定義ファイルからタスク一覧を取得する。
 function Get-MdhTodoRoutineTasks {
     [CmdletBinding()]
-    param($Context)
+    param($Context, [System.Collections.IDictionary]$ProfileDetail)
 
     $legacyRoutines = $Context.Config.todo.PSObject.Properties['routines']
     if ($legacyRoutines -and @($legacyRoutines.Value).Count -gt 0) {
@@ -146,7 +186,7 @@ function Get-MdhTodoRoutineTasks {
         return @()
     }
 
-    $routineContent = (Read-MdhTextFile -Path $routinePath).Content
+    $routineContent = (Read-MdhTodoTextFile -Path $routinePath -ProfileDetail $ProfileDetail).Content
     foreach ($block in @(Get-MdhTodoBlocks -Content $routineContent)) {
         if ($block.IsSafe -and -not $block.Suffix) { $block.Text }
     }
@@ -158,10 +198,18 @@ function Get-MdhLatestTodoDaily {
     param(
         [Parameter(Mandatory)]
         [string]$BeforeOrOnDate,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
-    $latestDate = @(Get-MdhExistingDailyDates -Context $Context |
+    $existingDates = if ($PSBoundParameters.ContainsKey('DailyDates') -and $DailyDates -is [array]) {
+        @($DailyDates)
+    }
+    else {
+        @(Get-MdhExistingDailyDates -Context $Context -ProfileDetail $ProfileDetail)
+    }
+    $latestDate = @($existingDates |
         Where-Object { $_ -le $BeforeOrOnDate } |
         Sort-Object -Descending |
         Select-Object -First 1)
@@ -173,7 +221,7 @@ function Get-MdhLatestTodoDaily {
     $dateText = [string]$latestDate[0]
     return [pscustomobject]@{
         DateText = $dateText
-        Path     = Get-MdhDailyPath -Context $Context -DateText $dateText
+        Path     = Get-MdhDailyPath -Context $Context -DateText $dateText -ProfileDetail $ProfileDetail
     }
 }
 
@@ -536,10 +584,11 @@ function Update-MdhDailyTodoCompletions {
         [Parameter(Mandatory)]
         [object[]]$Tasks,
 
-        [ref]$ArchivedCount
+        [ref]$ArchivedCount,
+        [System.Collections.IDictionary]$ProfileDetail
     )
 
-    $dailyFile = Read-MdhDailyFile -Path $DailyPath -ErrorAction Stop
+    $dailyFile = Read-MdhDailyFile -Path $DailyPath -ProfileDetail $ProfileDetail -ErrorAction Stop
     $syntax = Get-MdhDailyTodoSyntax -Content $dailyFile.Content
     $region = Get-MdhDailyTodoRegion -Syntax $syntax
     if (-not $region) {
@@ -639,7 +688,8 @@ function Update-MdhDailyTodoCompletions {
 
     $updatedContent = $dailyFile.Content.Insert($insertAt, $insertion)
     Write-MdhDailyFile -Path $DailyPath -Content $updatedContent `
-        -Utf8Bom:$dailyFile.HasUtf8Bom -ExpectedHash $dailyFile.Hash -ErrorAction Stop
+        -Utf8Bom:$dailyFile.HasUtf8Bom -ExpectedHash $dailyFile.Hash `
+        -ProfileDetail $ProfileDetail -ErrorAction Stop
     if ($ArchivedCount) { $ArchivedCount.Value = $entriesToAdd.Count }
     return [pscustomobject]@{ Succeeded = $true }
 }
@@ -695,7 +745,9 @@ function Update-MdhTodo {
         [switch]$NoOpen,
         [switch]$RequireArchive,
         [ref]$SummaryForStartup,
-        $Context
+        $Context,
+        [System.Collections.IDictionary]$ProfileDetail,
+        [string[]]$DailyDates
     )
 
     $todoPath = Get-MdhTodoPath -Context $Context
@@ -705,7 +757,7 @@ function Update-MdhTodo {
         throw "todo.file と todo.routine_file に同じファイルは指定できません: $todoPath"
     }
 
-    $dailyRoot = Get-MdhDailyRoot -Context $Context
+    $dailyRoot = Get-MdhDailyRoot -Context $Context -ProfileDetail $ProfileDetail
     $dailyPrefix = [System.IO.Path]::GetFullPath($dailyRoot).TrimEnd('\') + '\'
     if ($todoPath.StartsWith($dailyPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "todo.file を日報保存先の配下には配置できません: $todoPath"
@@ -716,31 +768,34 @@ function Update-MdhTodo {
             throw "todo.md の保存先にファイル以外が存在します: $todoPath"
         }
 
-        Write-MdhTextFile `
+        Write-MdhTodoTextFile `
             -Path $todoPath `
             -Content (Get-MdhTodoInitialContent) `
             -CreateNew `
-            -Utf8Bom
+            -Utf8Bom `
+            -ProfileDetail $ProfileDetail
     }
 
-    $todoFile = Read-MdhTextFile -Path $todoPath
+    $todoFile = Read-MdhTodoTextFile -Path $todoPath -ProfileDetail $ProfileDetail
     $todoContent = $todoFile.Content
     $todayText = $DateText
     if (-not $todayText) {
         $todayText = (Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
     }
-    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $todayText
+    $latestDaily = Get-MdhLatestTodoDaily -Context $Context -BeforeOrOnDate $todayText `
+        -DailyDates $DailyDates -ProfileDetail $ProfileDetail
     $recordedRoutineTasks = @()
 
     if ($latestDaily) {
-        $latestDailyContent = (Read-MdhDailyFile -Path $latestDaily.Path).Content
+        $latestDailyContent = (Read-MdhDailyFile -Path $latestDaily.Path -ProfileDetail $ProfileDetail).Content
         $recordedRoutineTasks = @(Get-MdhRecordedRoutineTasks `
                 -DailyContent $latestDailyContent `
                 -DateText $todayText)
     }
 
     $routineAdded = 0
-    $routineTasks = @(Get-MdhTodoRoutineTasks -Context $Context -WarningVariable routineReadWarnings)
+    $routineTasks = @(Get-MdhTodoRoutineTasks -Context $Context -ProfileDetail $ProfileDetail `
+        -WarningVariable routineReadWarnings)
     $todoContent = Update-MdhTodoRoutineSection `
         -Content $todoContent `
         -RoutineTasks $routineTasks `
@@ -762,7 +817,8 @@ function Update-MdhTodo {
             $dailyResult = Update-MdhDailyTodoCompletions `
                 -DailyPath $latestDaily.Path `
                 -DateText $todayText `
-                -Tasks $completedTasks -ArchivedCount ([ref]$archivedCount)
+                -Tasks $completedTasks -ArchivedCount ([ref]$archivedCount) `
+                -ProfileDetail $ProfileDetail
             $archiveSucceeded = $dailyResult.Succeeded
             if ($archiveSucceeded) {
                 $result.ArchivedCount = $archivedCount
@@ -782,16 +838,28 @@ function Update-MdhTodo {
     }
 
     if ($todoContent -cne $todoFile.Content) {
-        Write-MdhTextFile `
+        Write-MdhTodoTextFile `
             -Path $todoPath `
             -Content $todoContent `
             -Utf8Bom:$todoFile.HasUtf8Bom `
-            -ExpectedHash $todoFile.Hash
+            -ExpectedHash $todoFile.Hash `
+            -ProfileDetail $ProfileDetail
     }
 
     $result.RoutineAdded = $routineAdded
     if ($archiveSucceeded) { $result.ArchivedCount = $archivedCount }
-    Update-MdhQuickLinks -Context $Context -Path $todoPath -DateText $todayText -WarningVariable linkWarnings
+    $quickLinksTimer = if ($ProfileDetail) { [System.Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.QuickLinksCalls++ }
+    try {
+        Update-MdhQuickLinks -Context $Context -Path $todoPath -DateText $todayText `
+            -DailyDates $DailyDates -ProfileDetail $ProfileDetail -WarningVariable linkWarnings
+    }
+    finally {
+        if ($quickLinksTimer) {
+            $quickLinksTimer.Stop()
+            $ProfileDetail.QuickLinksMs += $quickLinksTimer.Elapsed.TotalMilliseconds
+        }
+    }
     if ($RequireArchive -and -not $archiveSucceeded) {
         throw '完了タスクを日報に記録できなかったため、チェックを保持しました。'
     }

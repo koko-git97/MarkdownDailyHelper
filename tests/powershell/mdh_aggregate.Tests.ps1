@@ -75,6 +75,21 @@ Describe 'mdrun from the production loader' {
         $LASTEXITCODE | Should Be 0
         ($allOutput -join ' ') | Should Match '全Concept.*更新.*index.md'
         ($allOutput -join ' ') | Should Match '開発'
+        ($allOutput -join ' ') | Should Match ([regex]::Escape((Join-Path $aggregate 'Concept/開発/既存.md')))
+        if ($IsWindows) { ($allOutput -join ' ') | Should Not Match 'Volume\{' }
+        $unmappedPath = Join-Path $root 'not-an-aggregate-output.md'
+        (Format-MdhAggregateDisplayPath -Path $unmappedPath -Root $root -AggregateRoot '10_Aggregate' -OutputKind Concept) |
+            Should Be $unmappedPath
+        $outsideConcept = Join-Path $root 'outside/Concept/未分類/outside.md'
+        Ensure-Directory -Path (Split-Path -Parent $outsideConcept)
+        [IO.File]::WriteAllText($outsideConcept, '# Outside')
+        (Format-MdhAggregateDisplayPath -Path $outsideConcept -Root $root -AggregateRoot '10_Aggregate' -OutputKind Concept) |
+            Should Be $outsideConcept
+        $outsideMonthly = Join-Path $root 'outside/Monthly/2026-11.md'
+        Ensure-Directory -Path (Split-Path -Parent $outsideMonthly)
+        [IO.File]::WriteAllText($outsideMonthly, '# Outside')
+        (Format-MdhAggregateDisplayPath -Path $outsideMonthly -Root $root -AggregateRoot '10_Aggregate' -OutputKind Monthly -PeriodKey '2026-11') |
+            Should Be $outsideMonthly
         @($allOutput | Where-Object { $_ -isnot [Management.Automation.InformationRecord] }).Count | Should Be 0
         $again = @(mdrun 6>&1)
         $LASTEXITCODE | Should Be 0
@@ -90,10 +105,16 @@ Describe 'mdrun from the production loader' {
                 $null = New-Item -ItemType Junction -Path $aggregate -Target $physical
                 $null = New-Item -ItemType Directory -Path $exportDirectory
                 $null = New-Item -ItemType Junction -Path $exportAlias -Target $exportDirectory
-                mdrun sample
+                $display = @(mdrun sample 6>&1)
                 $LASTEXITCODE | Should Be 0
+                ($display -join ' ') | Should Match ([regex]::Escape((Join-Path $aggregate 'Concept/未分類/sample.md')))
+                ($display -join ' ') | Should Not Match 'Volume\{'
                 mdrun
                 $LASTEXITCODE | Should Be 0
+                $display = @(mdrun -Monthly 2026-11 6>&1)
+                $LASTEXITCODE | Should Be 0
+                ($display -join ' ') | Should Match ([regex]::Escape((Join-Path $aggregate 'Monthly/2026-11.md')))
+                ($display -join ' ') | Should Not Match 'Volume\{'
                 [IO.File]::ReadAllText((Join-Path $physical 'Concept/index.md')) | Should Match '\[sample\]\(未分類/sample\.md\)'
                 mdrun sample -OutputPath (Join-Path $exportAlias '報告 書.md')
                 $LASTEXITCODE | Should Be 0
@@ -140,6 +161,8 @@ assert "Volume{" in os.readlink(sys.argv[2])
             $display = @(& $case.Run 6>&1)
             $LASTEXITCODE | Should Be 0
             ($display -join ' ') | Should Match '記録.*Topic.*完了TODO'
+            ($display -join ' ') | Should Match ([regex]::Escape((Join-Path $aggregate "$($case.Kind)/$($case.Key).md")))
+            if ($IsWindows) { ($display -join ' ') | Should Not Match 'Volume\{' }
             @($display | Where-Object { $_ -isnot [Management.Automation.InformationRecord] }).Count | Should Be 0
             (Test-Path -LiteralPath (Join-Path $aggregate "$($case.Kind)/$($case.Key).md") -PathType Leaf) | Should Be $true
         }

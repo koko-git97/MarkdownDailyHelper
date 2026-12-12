@@ -177,11 +177,13 @@ README や設定テンプレートに関連記述があっても、以下のコ�
 | `mdrun Python -Type Meeting -OutputPath './Python.md'` | 指定Typeに絞ってexport |
 | `mdrun -Help` | 詳細ヘルプを表示 |
 
-v3.0.0-rc.1では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
+v3.0.0-rc.2では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
 
 複数Conceptの結果はCategory別に表示し、更新・変更なし・該当なしを区別します。`-Type` と `-OutputPath` は個別集約専用です。`-Help` は単独で指定してください。引数なしの全登録Concept集約だけがindexを更新します。`Concept`、`Register`、`Category` は登録済みの正式名称を補完します。
 
-月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態・絶対パスを表示します。
+集約の成功表示に出す保存先は、通常、Configの集約ルートを基準とした論理絶対パスです。末尾のパス構造だけでは変換せず、実出力先のルートとConfig集約ルートの対応を確認できた場合だけ論理パスへ変換します。通常パス、Volume GUID、Junction経路を確認できない場合や異常パスの場合は、処理結果の元パスを表示します。
+
+月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態を表示します。
 
 登録時、登録済みConceptは所属を維持し、異なるCategoryの指定はエラーになります。Categoryの作成・削除とConceptの移動は設定ファイルで行います。名前の指定はNFKC＋casefoldで照合し、登録済みの名称を使って表示・出力します。通常の出力先は `10_Aggregate/Concept/Category/Concept.md` です。未登録のConceptは `未分類` に出力されます。
 
@@ -206,6 +208,7 @@ mdstart
 mdstart -NoOpen
 mdstart -SkipDb
 mdstart -Profile
+mdstart -ProfileDetail -NoOpen -SkipDb
 mdstart -NoOpen -SkipDb -Verbose
 ```
 
@@ -215,12 +218,15 @@ mdstart -NoOpen -SkipDb -Verbose
 | `-SkipDb` | Status・Sync・Rebuildをすべて省略 |
 | `-Verbose` | 実行する段階の詳細ログを表示 |
 | `-Profile` | 各工程と全体の経過時間をサマリーの後にミリ秒で表示。他のオプションと併用可 |
+| `-ProfileDetail` | `-Profile` の計測に加え、Daily一覧・ルート確認、Daily/TODOファイル操作、Outlook、Quick Links、VS Code、Python環境確認、DBプロセスの回数・所要時間を表示 |
 
 `-Profile` は Daily、TODO、DB Status、DB Sync、DB Rebuild、VS Code、Other、Total を表示する。未実行の工程は `Skipped`、警告付きの工程は `Warning`、失敗した工程は `Failed` と表示する。VS Code は表示対象の解決から起動要求までを計測する。Other は全体から各工程を差し引いた時間。計測結果は画面に表示する。
 
+`-ProfileDetail` は既存の工程別表示を維持したまま、詳細集計を追加する。Daily一覧取得の回数・走査ファイル数・見つかった日付数・累積時間、Dailyルート確認回数、Daily/TODOの読込・書込、Outlook予定取得、Quick Links、VS Code表示対象・CLI呼出し、Python環境確認、DBプロセスを表示する。計測結果は画面だけに表示し、パスやMarkdown本文を出力・保存しない。通常実行および `-Profile` 単独では詳細集計を行わない。
+
 Statusが正常でDBが未初期化なら一度だけRebuildする。初期化済みならSyncする。Dailyが失敗した場合はTODOとDBを省略し、TODOの更新・完了記録が失敗した場合はDBを省略する。Statusの失敗・不正応答・破損を検出した場合はDB更新を中止する。Syncの部分成功と表示失敗は警告として集計する。利用可能なファイルの表示とサマリーは、先行する段階で失敗しても続行する。
 
-表示対象は `startup.open_files` の配列に設定する。既定は `{todo}`、`{previous_daily}`、`{today_daily}`。絶対パス、MDHルート基準の相対パス、`{quicknotes}\Projects\MDH.md` のように先頭にフォルダー参照を1個置いたパスを指定できる。不正な指定や存在しない対象は警告してスキップし、前回の日報がない場合は警告なしで省略する。設定の省略、空配列、`null` では表示要求を行わない。VS Code CLIに重複を除いた設定順で `--reuse-window` 付きの要求を送り、サマリーに表示要求件数を示す。[取扱説明書](03_daily-workflow.md#朝の作業を始める)
+表示対象は `startup.open_files` の配列に設定する。既定は `{todo}`、`{previous_daily}`、`{today_daily}`。絶対パス、MDHルート基準の相対パス、`{quicknotes}\Projects\MDH.md` のように先頭にフォルダー参照を1個置いたパスを指定できる。不正な指定や存在しない対象は警告してスキップし、前回の日報がない場合は警告なしで省略する。設定の省略、空配列、`null` では表示要求を行わない。有効な対象は重複を除いて設定順を保ち、VS Code CLIに一括で `--reuse-window` 付きの表示要求を送る。サマリーに表示要求件数を示す。[取扱説明書](03_daily-workflow.md#朝の作業を始める)
 
 ---
 
