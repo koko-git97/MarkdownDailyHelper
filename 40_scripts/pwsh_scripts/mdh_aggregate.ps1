@@ -1,3 +1,57 @@
+function Test-MdhSameAggregateOutputFile {
+    param([string]$ActualPath, [string]$LogicalPath)
+
+    if (-not $IsWindows) { return $false }
+    try {
+        if (-not ('MdhAggregateDisplayFileIdentity' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class MdhAggregateDisplayFileIdentity
+{
+    private const int FileIdInfoClass = 18;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInfo
+    {
+        public ulong VolumeSerialNumber;
+        public ulong FileIdLow;
+        public ulong FileIdHigh;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        SafeFileHandle handle, int informationClass, out FileIdInfo info, uint size);
+
+    public static bool SameFile(string actualPath, string logicalPath)
+    {
+        const FileShare share = FileShare.ReadWrite | FileShare.Delete;
+        using (var actual = new FileStream(actualPath, FileMode.Open, FileAccess.Read, share))
+        using (var logical = new FileStream(logicalPath, FileMode.Open, FileAccess.Read, share))
+        {
+            const uint size = 24;
+            return GetFileInformationByHandleEx(actual.SafeFileHandle, FileIdInfoClass, out var a, size)
+                && GetFileInformationByHandleEx(logical.SafeFileHandle, FileIdInfoClass, out var b, size)
+                && (a.FileIdLow != 0 || a.FileIdHigh != 0)
+                && a.VolumeSerialNumber == b.VolumeSerialNumber
+                && a.FileIdLow == b.FileIdLow
+                && a.FileIdHigh == b.FileIdHigh;
+        }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        [MdhAggregateDisplayFileIdentity]::SameFile($ActualPath, $LogicalPath)
+    }
+    catch {
+        Write-Verbose '集約出力ファイルの同一性を確認できませんでした。'
+        $false
+    }
+}
+
 function Format-MdhAggregateDisplayPath {
     param(
         [string]$Path,
@@ -38,66 +92,17 @@ function Format-MdhAggregateDisplayPath {
 
     if (-not $relativePath) { return $Path }
 
-    $normalizedPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
-    $relativeSuffix = '\' + $relativePath.Replace('/', '\')
-    if (-not $normalizedPath.EndsWith($relativeSuffix, [StringComparison]::OrdinalIgnoreCase)) {
-        return $Path
-    }
-
-    $actualRoot = $normalizedPath.Substring(0, $normalizedPath.Length - $relativeSuffix.Length)
-    $actualRoot = [IO.Path]::TrimEndingDirectorySeparator($actualRoot)
-    if (-not $actualRoot) { return $Path }
-
-    $resolveIdentity = {
-        param([string]$Candidate)
-        try {
-            $item = Get-Item -LiteralPath $Candidate -Force -ErrorAction Stop
-            $resolved = $item.ResolveLinkTarget($true)
-            if ($null -ne $resolved) {
-                return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($resolved.FullName))
-            }
-            return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($item.FullName))
-        }
-        catch {
-            return [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Candidate))
-        }
-    }
-
     try {
-        $actualIdentity = & $resolveIdentity $actualRoot
-        $logicalIdentity = & $resolveIdentity $logicalRoot
-        $identityMatches = [string]::Equals($actualIdentity, $logicalIdentity, [StringComparison]::OrdinalIgnoreCase)
-        if (-not $identityMatches -and $actualIdentity -match '^\\\\\?\\Volume\{[^}]+\}\\(.+)$') {
-            $actualVolumeSuffix = $Matches[1]
-            if ($logicalIdentity -match '^[A-Za-z]:[\\/](.+)$') {
-                $logicalDosSuffix = $Matches[1]
-                $identityMatches = [string]::Equals(
-                    $actualVolumeSuffix.Replace('\', '/'),
-                    $logicalDosSuffix.Replace('\', '/'),
-                    [StringComparison]::OrdinalIgnoreCase
-                )
-            }
+        $logicalPath = Get-MdhDbAbsolutePath -Value $relativePath -Root $logicalRoot
+        if ($logicalPath -ceq $Path) { return $Path }
+        if (Test-MdhSameAggregateOutputFile -ActualPath $Path -LogicalPath $logicalPath) {
+            return $logicalPath
         }
-        elseif (-not $identityMatches -and $logicalIdentity -match '^\\\\\?\\Volume\{[^}]+\}\\(.+)$') {
-            $logicalVolumeSuffix = $Matches[1]
-            if ($actualIdentity -match '^[A-Za-z]:[\\/](.+)$') {
-                $actualDosSuffix = $Matches[1]
-                $identityMatches = [string]::Equals(
-                    $logicalVolumeSuffix.Replace('\', '/'),
-                    $actualDosSuffix.Replace('\', '/'),
-                    [StringComparison]::OrdinalIgnoreCase
-                )
-            }
-        }
-        if (-not $identityMatches) {
-            return $Path
-        }
-        return Get-MdhDbAbsolutePath -Value $relativePath -Root $logicalRoot
     }
     catch {
-        Write-Verbose "論理表示パスを組み立てられないため、実際のパスを表示します: $($_.Exception.Message)"
-        return $Path
+        Write-Verbose '論理表示パスを組み立てられないため、実際のパスを表示します。'
     }
+    return $Path
 }
 
 function Invoke-MdhAggregate {

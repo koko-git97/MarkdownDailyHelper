@@ -177,11 +177,11 @@ README や設定テンプレートに関連記述があっても、以下のコ�
 | `mdrun Python -Type Meeting -OutputPath './Python.md'` | 指定Typeに絞ってexport |
 | `mdrun -Help` | 詳細ヘルプを表示 |
 
-v3.0.0-rc.2では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
+v3.0.0-rc.3では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
 
 複数Conceptの結果はCategory別に表示し、更新・変更なし・該当なしを区別します。`-Type` と `-OutputPath` は個別集約専用です。`-Help` は単独で指定してください。引数なしの全登録Concept集約だけがindexを更新します。`Concept`、`Register`、`Category` は登録済みの正式名称を補完します。
 
-集約の成功表示に出す保存先は、通常、Configの集約ルートを基準とした論理絶対パスです。末尾のパス構造だけでは変換せず、実出力先のルートとConfig集約ルートの対応を確認できた場合だけ論理パスへ変換します。通常パス、Volume GUID、Junction経路を確認できない場合や異常パスの場合は、処理結果の元パスを表示します。
+集約の成功表示に出す保存先は、通常、Configの集約ルートを基準とした論理絶対パスです。出力先とConfig基準の候補が指すファイルについて、ボリュームとファイルの識別情報が一致する場合だけ論理パスへ変換します。通常パス、Volume GUID、Junction経路を含め、同じファイルと確認できない場合は、処理結果の元パスを表示します。
 
 月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態を表示します。
 
@@ -339,7 +339,7 @@ H2見出しを省略すると「未分類」に表示されます。親箇条書
 
 既定の配置は `{quicknotes}\quicklinks.md` です。`quicklinks.file` で変更できます。初回実行時には、既存の親ディレクトリ内にコメント付きの空テンプレートを作成し、その場所を表示します。登録済みのファイルは一覧・補完・起動で読み取ります。相対的な起動先はQuickLinksファイルの親ディレクトリから解決します。
 
-ファイル、フォルダ、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
+フォルダーはWindowsのエクスプローラーで開きます。ファイル、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
 
 
 ## `mdcopy`

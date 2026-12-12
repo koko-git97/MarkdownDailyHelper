@@ -301,3 +301,93 @@ assert "Volume{" in os.readlink(sys.argv[2])
         (Test-Path -LiteralPath (Join-Path $root 'unused SQLite')) | Should Be $false
     }
 }
+
+Describe 'Aggregate display file identity' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts/mdh_common.ps1')
+        . (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts/mdh_init.ps1')
+        . (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts/mdh_db.ps1')
+        . (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts/mdh_management.ps1')
+        . (Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts/mdh_aggregate.ps1')
+    }
+
+    It 'converts existing drive and GUID aliases for Concept, Monthly and Weekly without writing any file' -Skip:(-not ($IsWindows -and $env:MDH_TEST_PYTHON_EXECUTABLE)) {
+        $physical = Join-Path $TestDrive 'physical'
+        $logical = Join-Path $TestDrive 'logical'
+        $outside = Join-Path $TestDrive 'outside'
+        $null = [IO.Directory]::CreateDirectory($physical)
+        $null = New-Item -ItemType Junction -Path $logical -Target $physical
+        $guidCode = @'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_aggregate import volume_alias
+print(volume_alias(Path(sys.argv[2])))
+'@
+        $guid = & $env:MDH_TEST_PYTHON_EXECUTABLE -B -c $guidCode (Join-Path $PSScriptRoot '../python/mdh_db') $physical
+        $LASTEXITCODE | Should Be 0
+        $guid | Should Match 'Volume\{'
+        $config = Join-Path $TestDrive 'config.json'
+        $daily = Join-Path $TestDrive 'qa-daily.md'
+        '{}' | Set-Content -LiteralPath $config
+        '# 人工日報' | Set-Content -LiteralPath $daily
+        $cases = @(
+            @{ Kind = 'Concept'; Key = ''; Relative = 'Concept/Team/Sample.md' }
+            @{ Kind = 'Monthly'; Key = '2026-11'; Relative = 'Monthly/2026-11.md' }
+            @{ Kind = 'Weekly'; Key = '2026-11-23'; Relative = 'Weekly/2026-11-23.md' }
+        )
+        try {
+            foreach ($case in $cases) {
+                $actual = Join-Path $physical $case.Relative
+                $other = Join-Path $outside $case.Relative
+                $alias = Join-Path $logical $case.Relative
+                $viaGuid = $guid.TrimEnd('\') + '\' + $case.Relative.Replace('/', '\')
+                $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $actual))
+                $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $other))
+                [IO.File]::WriteAllText($actual, 'synthetic identical content')
+                [IO.File]::WriteAllText($other, 'synthetic identical content')
+                $protected = @($actual, $other, $config, $daily)
+                $hashes = (Get-FileHash -LiteralPath $protected).Hash -join ','
+                $options = @{ Root = $TestDrive; AggregateRoot = $logical; OutputKind = $case.Kind; PeriodKey = $case.Key }
+                (Format-MdhAggregateDisplayPath -Path $actual @options) | Should Be $alias
+                (Format-MdhAggregateDisplayPath -Path $viaGuid @options) | Should Be $alias
+                (Format-MdhAggregateDisplayPath -Path $alias @options) | Should Be $alias
+                (Format-MdhAggregateDisplayPath -Path $other @options) | Should Be $other
+                $unknownGuid = '\\?\Volume{79071a94-621a-4438-a15d-134acaa67f60}' + $viaGuid.Substring($viaGuid.IndexOf('}') + 1)
+                (Format-MdhAggregateDisplayPath -Path $unknownGuid @options) | Should Be $unknownGuid
+                ((Get-FileHash -LiteralPath $protected).Hash -join ',') | Should Be $hashes
+            }
+        }
+        finally { [IO.Directory]::Delete($logical) }
+    }
+
+    It 'retains the supplied structured result and physical path while formatting the displayed path' -Skip:(-not $IsWindows) {
+        $physical = Join-Path $TestDrive 'raw-physical'
+        $logical = Join-Path $TestDrive 'raw-logical'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $physical 'Concept/Team'))
+        $null = New-Item -ItemType Junction -Path $logical -Target $physical
+        $actual = Join-Path $physical 'Concept/Team/Sample.md'
+        [IO.File]::WriteAllText($actual, 'synthetic generated file')
+        $structuredResponse = [pscustomobject]@{
+            exit_code = 0
+            result = [pscustomobject]@{
+                concepts = @([pscustomobject]@{ name = 'Sample'; category = 'Team'; topics = 1; path = $actual; changed = $false })
+            }
+        }
+        $before = $structuredResponse | ConvertTo-Json -Depth 8 -Compress
+        $outputHash = (Get-FileHash -LiteralPath $actual).Hash
+        Mock Get-MdhConfigContext {
+            @{ Root = $TestDrive; Config = @{ paths = @{ daily = $TestDrive; aggregate = $logical } } }
+        }
+        Mock Resolve-MdhDbPython { 'synthetic Python' }
+        Mock Invoke-MdhDbProcess { $structuredResponse }
+        try {
+            $display = @(Invoke-MdhAggregate -Operation run -WorkingDirectory $TestDrive -ScopeLabel 'Sample' 6>&1)
+            ($display -join ' ') | Should Match ([regex]::Escape((Join-Path $logical 'Concept/Team/Sample.md')))
+            ($structuredResponse | ConvertTo-Json -Depth 8 -Compress) | Should BeExactly $before
+            $structuredResponse.result.concepts[0].path | Should BeExactly $actual
+            (Get-FileHash -LiteralPath $actual).Hash | Should Be $outputHash
+        }
+        finally { [IO.Directory]::Delete($logical) }
+    }
+}

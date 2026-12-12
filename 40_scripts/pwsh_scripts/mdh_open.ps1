@@ -217,6 +217,13 @@ function Invoke-MdhQuickLinkTarget {
         $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
         if ($item.PSProvider.Name -ne 'FileSystem') { throw "ファイルシステム上のパスを指定してください: $Target" }
         $destination = $item.FullName
+        if ($IsWindows -and $item.PSIsContainer) {
+            $explorer = Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe'
+            # Escape trailing backslashes before the closing command-line quote.
+            $argument = '"{0}"' -f ($destination -replace '(\\+)$', '$1$1')
+            Start-Process -FilePath $explorer -ArgumentList $argument -ErrorAction Stop
+            return
+        }
     }
     Start-Process -FilePath $destination -ErrorAction Stop
 }

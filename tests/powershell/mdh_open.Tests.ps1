@@ -131,8 +131,52 @@ $code
         }
         finally { Pop-Location }
         Assert-MockCalled Start-Process -Scope It -Times 5 -Exactly
-        foreach ($expected in $target, $notes, $exe, $shortcut, 'http://example.com') {
+        $folderLauncher = if ($IsWindows) { Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe' } else { $notes }
+        foreach ($expected in $target, $exe, $shortcut, 'http://example.com') {
             Assert-MockCalled Start-Process -Scope It -Times 1 -Exactly -ParameterFilter { $FilePath -eq $expected }
+        }
+        Assert-MockCalled Start-Process -Scope It -Times 1 -Exactly -ParameterFilter { $FilePath -eq $folderLauncher }
+    }
+
+    It 'passes literal folder names as one quoted Explorer argument' -Skip:(-not $IsWindows) {
+        $explorer = Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe'
+        foreach ($name in 'ordinary', 'with spaces', '日本語', '記号 [1], (A) & 100%') {
+            $expected = Join-Path $notes $name
+            $null = [IO.Directory]::CreateDirectory($expected)
+            Invoke-MdhQuickLinkTarget -Target ('.\' + $name) -Directory $notes
+            $quoted = '"{0}"' -f $expected
+            Assert-MockCalled Start-Process -Scope It -Times 1 -Exactly -ParameterFilter {
+                $FilePath -eq $explorer -and $ArgumentList.Count -eq 1 -and $ArgumentList[0] -ceq $quoted
+            }
+        }
+        $missingError = try {
+            Invoke-MdhQuickLinkTarget -Target '.\missing-folder' -Directory $notes
+        }
+        catch { $_ }
+        $missingError.FullyQualifiedErrorId | Should Match 'PathNotFound'
+        Assert-MockCalled Start-Process -Scope It -Times 4 -Exactly
+    }
+
+    It 'passes UNC paths and quotes a trailing separator without contacting a share' -Skip:(-not $IsWindows) {
+        $explorer = Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe'
+        $unc = '\\qa.invalid\Share\日本語 [1], &'
+        $root = '\\qa.invalid\Share\'
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = [string]$LiteralPath[0]
+                PSProvider = @{ Name = 'FileSystem' }
+                PSIsContainer = $true
+            }
+        } -ParameterFilter { $LiteralPath[0] -in $unc, $root }
+        Invoke-MdhQuickLinkTarget -Target $unc -Directory $notes
+        Invoke-MdhQuickLinkTarget -Target $root -Directory $notes
+        Assert-MockCalled Get-Item -Scope It -Times 2 -Exactly -ParameterFilter { $LiteralPath[0] -in $unc, $root }
+        $quotedUnc = '"\\qa.invalid\Share\日本語 [1], &"'
+        $quotedRoot = '"\\qa.invalid\Share\\"'
+        foreach ($expectedArgument in $quotedUnc, $quotedRoot) {
+            Assert-MockCalled Start-Process -Scope It -Times 1 -Exactly -ParameterFilter {
+                $FilePath -eq $explorer -and $ArgumentList.Count -eq 1 -and $ArgumentList[0] -ceq $expectedArgument
+            }
         }
     }
 
