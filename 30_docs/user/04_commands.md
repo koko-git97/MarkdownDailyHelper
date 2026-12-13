@@ -177,13 +177,11 @@ README や設定テンプレートに関連記述があっても、以下のコ�
 | `mdrun Python -Type Meeting -OutputPath './Python.md'` | 指定Typeに絞ってexport |
 | `mdrun -Help` | 詳細ヘルプを表示 |
 
-v3.0.0-rc.3では `mdreverse` は廃止済みです。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
+v3.0.0では `mdreverse` を廃止します。`mdreverse Python` は `mdrun Python` に、`mdreverse Python -Register` は `mdrun -Register Python` に変更してください。`-Type` と `-OutputPath` は個別集約に引き継げます。
 
 複数Conceptの結果はCategory別に表示し、更新・変更なし・該当なしを区別します。`-Type` と `-OutputPath` は個別集約専用です。`-Help` は単独で指定してください。引数なしの全登録Concept集約だけがindexを更新します。`Concept`、`Register`、`Category` は登録済みの正式名称を補完します。
 
-集約の成功表示に出す保存先は、通常、Configの集約ルートを基準とした論理絶対パスです。出力先とConfig基準の候補が指すファイルについて、ボリュームとファイルの識別情報が一致する場合だけ論理パスへ変換します。通常パス、Volume GUID、Junction経路を含め、同じファイルと確認できない場合は、処理結果の元パスを表示します。
-
-月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態を表示します。
+月次・週次は `-Period` で名前指定もできます。期間省略時は当月／当週です。未来期間も有効です。`-Period` と有効な `-Previous` は排他的です。月次・週次は終了コード0、2、3、4を使い、対象期間・3指標・保存状態・絶対パスを表示します。
 
 登録時、登録済みConceptは所属を維持し、異なるCategoryの指定はエラーになります。Categoryの作成・削除とConceptの移動は設定ファイルで行います。名前の指定はNFKC＋casefoldで照合し、登録済みの名称を使って表示・出力します。通常の出力先は `10_Aggregate/Concept/Category/Concept.md` です。未登録のConceptは `未分類` に出力されます。
 
@@ -208,7 +206,6 @@ mdstart
 mdstart -NoOpen
 mdstart -SkipDb
 mdstart -Profile
-mdstart -ProfileDetail -NoOpen -SkipDb
 mdstart -NoOpen -SkipDb -Verbose
 ```
 
@@ -218,15 +215,12 @@ mdstart -NoOpen -SkipDb -Verbose
 | `-SkipDb` | Status・Sync・Rebuildをすべて省略 |
 | `-Verbose` | 実行する段階の詳細ログを表示 |
 | `-Profile` | 各工程と全体の経過時間をサマリーの後にミリ秒で表示。他のオプションと併用可 |
-| `-ProfileDetail` | `-Profile` の計測に加え、Daily一覧・ルート確認、Daily/TODOファイル操作、Outlook、Quick Links、VS Code、Python環境確認、DBプロセスの回数・所要時間を表示 |
 
 `-Profile` は Daily、TODO、DB Status、DB Sync、DB Rebuild、VS Code、Other、Total を表示する。未実行の工程は `Skipped`、警告付きの工程は `Warning`、失敗した工程は `Failed` と表示する。VS Code は表示対象の解決から起動要求までを計測する。Other は全体から各工程を差し引いた時間。計測結果は画面に表示する。
 
-`-ProfileDetail` は既存の工程別表示を維持したまま、詳細集計を追加する。Daily一覧取得の回数・走査ファイル数・見つかった日付数・累積時間、Dailyルート確認回数、Daily/TODOの読込・書込、Outlook予定取得、Quick Links、VS Code表示対象・CLI呼出し、Python環境確認、DBプロセスを表示する。計測結果は画面だけに表示し、パスやMarkdown本文を出力・保存しない。通常実行および `-Profile` 単独では詳細集計を行わない。
-
 Statusが正常でDBが未初期化なら一度だけRebuildする。初期化済みならSyncする。Dailyが失敗した場合はTODOとDBを省略し、TODOの更新・完了記録が失敗した場合はDBを省略する。Statusの失敗・不正応答・破損を検出した場合はDB更新を中止する。Syncの部分成功と表示失敗は警告として集計する。利用可能なファイルの表示とサマリーは、先行する段階で失敗しても続行する。
 
-表示対象は `startup.open_files` の配列に設定する。既定は `{todo}`、`{previous_daily}`、`{today_daily}`。絶対パス、MDHルート基準の相対パス、`{quicknotes}\Projects\MDH.md` のように先頭にフォルダー参照を1個置いたパスを指定できる。不正な指定や存在しない対象は警告してスキップし、前回の日報がない場合は警告なしで省略する。設定の省略、空配列、`null` では表示要求を行わない。有効な対象は重複を除いて設定順を保ち、VS Code CLIに一括で `--reuse-window` 付きの表示要求を送る。サマリーに表示要求件数を示す。[取扱説明書](03_daily-workflow.md#朝の作業を始める)
+表示対象は `startup.open_files` の配列に設定する。既定は `{todo}`、`{previous_daily}`、`{today_daily}`。絶対パス、MDHルート基準の相対パス、`{quicknotes}\Projects\MDH.md` のように先頭にフォルダー参照を1個置いたパスを指定できる。不正な指定や存在しない対象は警告してスキップし、前回の日報がない場合は警告なしで省略する。設定の省略、空配列、`null` では表示要求を行わない。VS Code CLIに重複を除いた設定順で `--reuse-window` 付きの要求を送り、サマリーに表示要求件数を示す。[取扱説明書](03_daily-workflow.md#朝の作業を始める)
 
 ---
 
@@ -339,7 +333,7 @@ H2見出しを省略すると「未分類」に表示されます。親箇条書
 
 既定の配置は `{quicknotes}\quicklinks.md` です。`quicklinks.file` で変更できます。初回実行時には、既存の親ディレクトリ内にコメント付きの空テンプレートを作成し、その場所を表示します。登録済みのファイルは一覧・補完・起動で読み取ります。相対的な起動先はQuickLinksファイルの親ディレクトリから解決します。
 
-フォルダーはWindowsのエクスプローラーで開きます。ファイル、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
+ファイル、フォルダ、HTTP(S) URL、ショートカット、実行可能ファイルはWindowsの関連付けや既定アプリで開きます。起動先には信頼できる対象を登録してください。実行時に追加のコマンドライン引数は渡しません。
 
 
 ## `mdcopy`
@@ -349,6 +343,30 @@ H2見出しを省略すると「未分類」に表示されます。親箇条書
 3. 貼り付け先で Ctrl+V を押します。書式を受け付けるアプリでは表・太字・TODOなどがHTMLで貼り付けられ、テキスト用にはMarkdown原文が利用できます。書式の保持範囲は貼り付け先によって異なります。
 
 引数は不要です。WindowsとPython 3.10以上、既存の製品用 `requirements.txt` の依存が必要です。`.venv/Scripts/python.exe`、PATH上の `python.exe` の順に確認します。DBは不要です。MDHをプロファイルに登録済みであれば、任意のショートカットから `pwsh -Command 'mdcopy; exit $LASTEXITCODE'` で呼び出せます。
+
+終了コード（PowerShellの `$LASTEXITCODE`）は 0 が二形式の格納成功、1 が原文のみ格納、2 が入力なし・不正、3 が環境・依存不足、4 が競合・読書き失敗です。競合時はコピーし直してから実行してください。書込失敗時は元のClipboard内容を完全には復元できない場合があります。
+
+WindowsのClipboard履歴・クラウド同期と、貼り付け先アプリによる通信はMDHの制御外です。
+
+## `mdgui`
+
+Full・Compact共通のヘッダーにある **Markdown Copy (mdcopy)** からも実行できます。コピー済みのMarkdownを変換し、成功時はそのまま貼り付けられます。
+
+WindowsのPowerShell 7.1以上とWPFを使います。MDHを読み込んだPowerShellで `mdgui` を実行すると、独立したデスクトップ画面が開きます。通常／コンパクト表示と最前面を手動で切り替えられます。FullのサイドバーでHome、MDH Files、Searchを切り替えます。Compactからは「すべてのMDH Files →」でFullのファイル画面を開けます。
+
+- Homeでは、mdstart、日付指定を含むDaily更新、TODO更新を実行できます。mdstartの「DB同期を省略」「ファイルを開かない」はその実行に限り有効です。
+- MDH Filesでは、既存の日報を日付・月別一覧から選び、TODOとQuickNotesの直下のMarkdownも開けます。カレンダーの緑の点は、日報がある日を示します。日報一覧では、行をダブルクリックするか、行を選んで Enter キーを押すと日報が開きます。開く操作はファイルを更新しません。
+- QuickLinksでは、有効な登録をカテゴリー別に開けます。登録ファイルがなければCLIで mdopen を実行して作成します。「一覧再読み込み」は読み取り専用で、「TODO内のリンクを更新」はTODOに書き込みます。
+- 実行中は別の操作を開始できません。結果不明や部分失敗の場合は「実行詳細」と対象Markdownを確認してから再実行してください。CLIは同じPowerShellのコマンドを引き続き使えます。
+- 一覧取得に失敗した場合は古いファイル一覧やカレンダーの存在表示を現在の情報として扱わず、関連するファイル起動を保留します。mdstart、日報・TODO更新、一覧の再取得は引き続き利用できます。再取得に成功すると一覧の操作が復帰します。
+
+Compactの「Search →」はFullの検索画面を開きます。検索対象とキーワードを指定し、必要に応じて日付、Type、Concept、STALE、関連候補を詳細条件で指定します。詳細条件は検索期間、分類条件、検索オプションに分かれています。TypeとConceptは候補から選ぶか、手入力できます。候補を取得できない場合も、入力欄は使用できます。条件クリアや画面移動では検索しません。結果の適用条件には、検索を実行した時点の値が表示されます。
+
+Dailyの一致行は索引時点の本文を表示し、本文が得られない場合は「一致語句のみ」と表示します。STALEの表示は現在の原文と異なる場合があります。見出し・一致行のダブルクリックや原文ボタンでVS Codeを開けます。検索時点と現在の原文が一致しない場合は行を指定せずに開きます。
+
+`mdgui -Verbose`、`mdgui -Profile`、`mdgui -Verbose -Profile` では画面を閉じるまで起動元を使用し、診断をPowerShellに表示します。必要な場合は `Start-Transcript` で手動保存できます。通常起動は同じWindowsユーザーセッション内で1画面までです。
+
+処理中は操作が完了してから画面を閉じてください。詳細は展開して手動でコピーできます。部分失敗や結果不明の場合は、再実行前に日報と前後の日報を確認してください。画面を閉じた後も `daily` や `mdlist config` をPowerShellで使えます。
 
 終了コード（PowerShellの `$LASTEXITCODE`）は 0 が二形式の格納成功、1 が原文のみ格納、2 が入力なし・不正、3 が環境・依存不足、4 が競合・読書き失敗です。競合時はコピーし直してから実行してください。書込失敗時は元のClipboard内容を完全には復元できない場合があります。
 

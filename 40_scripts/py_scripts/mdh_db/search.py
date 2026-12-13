@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from datetime import date
 from pathlib import Path
 import re
@@ -43,6 +43,20 @@ class Match:
 
 
 @dataclass(frozen=True)
+class TopicMatch(Match):
+    section_start: int | None
+    section_title: str | None
+    topic_direct: bool
+
+
+@dataclass(frozen=True)
+class IndexedLine:
+    line: int
+    text: str
+    source: str = "index"
+
+
+@dataclass(frozen=True)
 class SearchHit:
     day: str
     path: str
@@ -53,6 +67,8 @@ class SearchHit:
     snapshot_hash: str
     matches: tuple[Match, ...]
     start_line: int | None = None
+    topic_start_line: int | None = None
+    lines: tuple[IndexedLine, ...] = ()
 
     @property
     def from_last_good_snapshot(self) -> bool:
@@ -201,7 +217,16 @@ def matches_in_span(body, term, start, line, column, *, require_match=False, fol
                     column + index - line_start, body[index:stop])
 
 
-def _matched_groups(db, terms, accepted, lower, upper) -> tuple[SearchHit, ...]:
+def _indexed_lines(body, first_line, column):
+    """Yield complete lines only, excluding fragments at span boundaries."""
+    start = 0
+    for line, newline in enumerate(EOL.finditer(body), first_line):
+        if start or column == 1:
+            yield IndexedLine(line, body[start:newline.start()])
+        start = newline.end()
+
+
+def _matched_groups(db, terms, accepted, lower, upper, *, include_lines=False) -> tuple[SearchHit, ...]:
     if not terms:
         return ()
     placeholders = ", ".join("(?, ?)" for _ in terms)
@@ -228,11 +253,23 @@ def _matched_groups(db, terms, accepted, lower, upper) -> tuple[SearchHit, ...]:
     """, (*[value for index, term in enumerate(terms) for value in (index, _like_pattern(term))],
           *accepted, lower, lower, upper, upper, len(terms)))
     hits = {}
+    lines = {}
+    last_span = None
+    available_lines = {}
     for *key, start, line, column, body, term_id in rows:
+        key = tuple(key)
         term = terms[term_id]
-        matches = hits.setdefault(tuple(key), [])
-        matches.extend(matches_in_span(body, term, start, line, column, require_match=True))
-    return tuple(SearchHit(*key, tuple(matches)) for key, matches in hits.items())
+        matches = tuple(matches_in_span(body, term, start, line, column, require_match=True))
+        hits.setdefault(key, []).extend(matches)
+        if include_lines:
+            if (key, start) != last_span:
+                available_lines = {row.line: row for row in _indexed_lines(body, line, column)}
+                last_span = (key, start)
+            for match in matches:
+                if match.line in available_lines:
+                    lines.setdefault(key, {})[match.line] = available_lines[match.line]
+    return tuple(SearchHit(*key, tuple(matches), lines=tuple(lines.get(key, {}).values()))
+                 for key, matches in hits.items())
 
 
 def _condition_groups(db, accepted, lower, upper, *, topics_only=False):
@@ -276,11 +313,51 @@ def _related_candidates(db, accepted, lower, upper, hits, type_filter, concept):
             yield hit
 
 
+def _with_topic_locations(db, hits):
+    keys = [(hit.day, hit.group_start) for hit in hits if hit.kind == "topic"]
+    locations = {}
+    for offset in range(0, len(keys), 400):
+        batch = keys[offset:offset + 400]
+        values = ", ".join("(?, ?)" for _ in batch)
+        rows = db.execute(f"""
+            WITH selected(day, start) AS (VALUES {values})
+            SELECT selected.day, selected.start, doc.line, section.start, section.stop, section.title
+            FROM selected
+            JOIN daily USING (day)
+            JOIN topic ON topic.daily_id = daily.daily_id AND topic.start = selected.start
+            LEFT JOIN search_document AS doc ON doc.daily_id = daily.daily_id
+                AND doc.kind = 'topic' AND doc.group_start = selected.start AND doc.start = selected.start
+            LEFT JOIN section ON section.daily_id = daily.daily_id AND section.topic_start = selected.start
+            ORDER BY selected.day, selected.start, section.start DESC
+        """, tuple(item for pair in batch for item in pair))
+        for day, start, line, section_start, stop, title in rows:
+            _, sections = locations.setdefault((day, start), (line, []))
+            if section_start is not None:
+                sections.append((section_start, stop, title))
+
+    def locate(hit):
+        location = locations.get((hit.day, hit.group_start)) if hit.kind == "topic" else None
+        if location is None:
+            return hit
+        line, sections = location
+        matches = []
+        for match in hit.matches:
+            start, _, title = next(
+                (section for section in sections if section[0] <= match.start < section[1]),
+                (None, None, None),
+            )
+            matches.append(TopicMatch(*astuple(match), start, title, start is None))
+        return replace(hit, matches=tuple(matches), topic_start_line=line)
+
+    return tuple(locate(hit) for hit in hits)
+
+
 def search(path: Path, query: str, *, include_stale: bool = False,
            after: date | None = None, before: date | None = None,
            expected_root_identity: str | None = None, type_filter: str | None = None,
            concept: Concept | None = None,
-           related_concepts: tuple[Concept, ...] | None = None) -> SearchResult:
+           related_concepts: tuple[Concept, ...] | None = None,
+           include_topic_locations: bool = False) -> SearchResult:
     """Search stored snapshots without reading source files or updating SQLite.
 
     Date bounds are inclusive. Blank queries extract groups only with a date or classification condition.
@@ -319,7 +396,7 @@ def search(path: Path, query: str, *, include_stale: bool = False,
         if not terms and (classified or lower is not None or upper is not None):
             hits = _condition_groups(db, accepted, lower, upper)
         else:
-            hits = _matched_groups(db, terms, accepted, lower, upper)
+            hits = _matched_groups(db, terms, accepted, lower, upper, include_lines=include_topic_locations)
         if classified:
             hits = _filter_groups(hits, type_filter, concept)
         related = None
@@ -331,6 +408,9 @@ def search(path: Path, query: str, *, include_stale: bool = False,
                                        candidates)
             except (ValueError, re.error) as error:
                 raise DatabaseIntegrityError(f"Related search failed: {error}") from error
+
+        if include_topic_locations:
+            hits = _with_topic_locations(db, hits)
 
     excluded = {state: counts.get(state, 0) for state in EXCLUDED_STATES if state not in accepted}
     incomplete = bool(

@@ -60,9 +60,11 @@ function Write-MdhStartupProfileDetail {
 }
 
 function Invoke-MdhStartupDb {
-    param([hashtable]$ProfileStages, $Context, [System.Collections.IDictionary]$ProfileDetail)
+    param([hashtable]$ProfileStages, $Context, [System.Collections.IDictionary]$ProfileDetail, [ref]$Stages)
 
     $operation = 'status'
+    $stageResults = [ordered]@{ Status = 'FAILED'; Operation = $null; Outcome = 'SKIP'; Failed = $null; Missing = $null }
+    if ($Stages) { $Stages.Value = $stageResults }
     $profileStage = $null
     try {
         if ($null -ne $ProfileStages) { $profileStage = Start-MdhProfileStage $ProfileStages 'DB Status' }
@@ -100,6 +102,7 @@ function Invoke-MdhStartupDb {
             $profileStage = $null
         }
 
+        $stageResults.Status = 'OK'
         $arguments = @()
         if ($state.initialized) {
             $operation = 'sync'
@@ -108,6 +111,8 @@ function Invoke-MdhStartupDb {
             $operation = 'rebuild'
             $arguments = @('--only-if-uninitialized')
         }
+        $stageResults.Operation = $operation
+        $stageResults.Outcome = 'FAILED'
         Write-Verbose "DB $operation"
         if ($null -ne $ProfileStages) { $profileStage = Start-MdhProfileStage $ProfileStages "DB $operation" }
         $response = Invoke-MdhDbCommand -Context $Context -Operation $operation -Arguments $arguments -ProfileDetail $ProfileDetail
@@ -127,6 +132,9 @@ function Invoke-MdhStartupDb {
                 $detail = $response.diagnostics.code -join ', '
                 Write-Warning "DB Sync は不完全です（failed=$($result.failed), missing=$($result.missing)）。$detail"
                 if ($null -ne $profileStage) { $profileStage.State = 'Warning' }
+                $stageResults.Outcome = 'WARNING'
+                $stageResults.Failed = $result.failed
+                $stageResults.Missing = $result.missing
                 return 'Sync WARNING'
             }
         }
@@ -135,6 +143,7 @@ function Invoke-MdhStartupDb {
             throw 'Rebuild の結果が不正です。'
         }
         if ($null -ne $profileStage) { $profileStage.State = 'OK' }
+        $stageResults.Outcome = 'OK'
         return "$operation OK"
     }
     catch {
@@ -302,6 +311,13 @@ function mdstart {
     [CmdletBinding()]
     param([switch]$NoOpen, [switch]$SkipDb, [switch]$Profile, [switch]$ProfileDetail)
 
+    Invoke-MdhStartup @PSBoundParameters
+}
+
+function Invoke-MdhStartup {
+    [CmdletBinding()]
+    param([switch]$NoOpen, [switch]$SkipDb, [switch]$Profile, [switch]$ProfileDetail, [ref]$Result)
+
     $profileStages = $null
     $profileMetrics = $null
     if ($Profile -or $ProfileDetail) {
@@ -320,6 +336,7 @@ function mdstart {
         $dailyResult = 'FAILED'
         $todoResult = 'Skip (Daily failed)'
         $dbResult = 'Skip (Daily failed)'
+        $dbStages = $null
         $openResult = 'Skip (-NoOpen)'
         $dailyWarnings = @()
         $todoWarnings = @()
@@ -411,7 +428,9 @@ function mdstart {
         if ($dailyResult -eq 'OK' -and $todoResult -ne 'FAILED') {
             $dbResult = if ($SkipDb) { 'Skip (-SkipDb)' } else {
                 Write-Verbose 'DB Status'
-                Invoke-MdhStartupDb -Context $Context -ProfileStages $profileStages -ProfileDetail $profileMetrics
+                $dbArguments = @{ Context = $Context; ProfileStages = $profileStages; ProfileDetail = $profileMetrics }
+                if ($Result) { $dbArguments.Stages = [ref]$dbStages }
+                Invoke-MdhStartupDb @dbArguments
             }
         }
         $dbState = switch -Wildcard ($dbResult) {
@@ -459,6 +478,16 @@ function mdstart {
             }
         }
         Write-MdhCliStatus $openState "VS Code | $openDisplay" $palette
+        if ($null -ne $Result) {
+            $Result.Value = [ordered]@{
+                Date = $dateText
+                Daily = [ordered]@{ Status = $dailyState; Save = $dailySave.SaveState }
+                Todo = [ordered]@{ Status = $todoState; Counts = $todoSummary }
+                Database = [ordered]@{ Status = $dbState; Outcome = $dbResult; Stages = $dbStages }
+                Open = [ordered]@{ Status = $openState; SkippedByRequest = [bool]$NoOpen }
+            }
+        }
+
         if ($dailyState -eq 'ERROR') { Write-MdhCliStatus ERROR '失敗' $palette }
         elseif ($todoState -eq 'ERROR' -or $dbState -eq 'ERROR') { Write-MdhCliStatus ERROR '部分失敗' $palette }
         elseif ($dailyState -eq 'WARN' -or $todoState -eq 'WARN' -or $dbState -eq 'WARN' -or $openWarnings.Count) {

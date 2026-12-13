@@ -1,0 +1,401 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="success" Color="#73B58A" />
+    <SolidColorBrush x:Key="warning" Color="#D7BA7D" />
+    <SolidColorBrush x:Key="error" Color="#F48771" />
+    <SolidColorBrush x:Key="skipped" Color="#929292" />
+    <SolidColorBrush x:Key="info" Color="#6CA5D9" />
+    <Style x:Key="Action" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="#D4D4D4" />
+        <Setter Property="Background" Value="#2D2D2D" />
+        <Setter Property="BorderBrush" Value="#3C3C3C" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="11,6" />
+        <Setter Property="Margin" Value="0,0,8,5" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Border x:Name="Surface" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Surface" Property="Background" Value="#263D50" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Surface" Property="BorderBrush" Value="#BAE1FF" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Surface" Property="Opacity" Value="0.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="Button" BasedOn="{StaticResource Action}" />
+    <Style x:Key="MarkdownCopyAction" TargetType="Button" BasedOn="{StaticResource Action}">
+        <Setter Property="Foreground" Value="#B0BEC5" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="#BAE1FF" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style TargetType="ToggleButton" BasedOn="{StaticResource Action}">
+        <Style.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Background" Value="#304C61" />
+                <Setter Property="BorderBrush" Value="#BAE1FF" />
+                <Setter Property="FontWeight" Value="Bold" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style TargetType="RadioButton" BasedOn="{StaticResource Action}">
+        <Style.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Background" Value="#304C61" />
+                <Setter Property="BorderBrush" Value="#BAE1FF" />
+                <Setter Property="FontWeight" Value="Bold" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style TargetType="Expander">
+        <Setter Property="Foreground" Value="#D4D4D4" />
+    </Style>
+    <SolidColorBrush x:Key="DateSurface" Color="#252526" />
+    <SolidColorBrush x:Key="DateText" Color="#D4D4D4" />
+    <SolidColorBrush x:Key="DateMuted" Color="#929292" />
+    <SolidColorBrush x:Key="DateBorder" Color="#515151" />
+    <SolidColorBrush x:Key="DateSelected" Color="#304C61" />
+    <SolidColorBrush x:Key="DateFocus" Color="#BAE1FF" />
+    <SolidColorBrush x:Key="DailyMarker" Color="#BADDC9" />
+    <Style x:Key="SearchComboItem" TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="Item" Padding="8,4" Background="{StaticResource DateSurface}">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Item" Property="Background" Value="{StaticResource DateSelected}" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Item" Property="Background" Value="{StaticResource DateSelected}" />
+                            <Setter Property="Foreground" Value="{StaticResource DateFocus}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="SearchCombo" TargetType="ComboBox">
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="Background" Value="#2D2D2D" />
+        <Setter Property="BorderBrush" Value="{StaticResource DateBorder}" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="MaxDropDownHeight" Value="220" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource SearchComboItem}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid>
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="4">
+                            <Grid>
+                                <ToggleButton x:Name="Arrow" Content="▾" HorizontalContentAlignment="Right"
+                                              Focusable="False" ClickMode="Press" Margin="0" Padding="7,0"
+                                              Background="Transparent" BorderThickness="0"
+                                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
+                                            </Border>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <ContentPresenter x:Name="Selection" Margin="8,0,26,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                                  Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
+                                <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="0,0,25,0" Padding="7,0"
+                                         Foreground="{TemplateBinding Foreground}" Background="{TemplateBinding Background}"
+                                         CaretBrush="{StaticResource DateText}" BorderThickness="0" VerticalContentAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
+                            <Border Background="{StaticResource DateSurface}" BorderBrush="{StaticResource DateBorder}" BorderThickness="1"
+                                    MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                    MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="Selection" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource DateFocus}" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource info}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Surface" Property="Opacity" Value="0.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="CalendarCell" TargetType="ButtonBase">
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="MinWidth" Value="28" />
+        <Setter Property="MinHeight" Value="27" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Border x:Name="Cell" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1" CornerRadius="3" Padding="3,1">
+                        <Grid>
+                            <Border x:Name="Hover" Background="{StaticResource info}" Opacity="0" CornerRadius="2" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse x:Name="DailyDot" Fill="{StaticResource DailyMarker}" Width="4" Height="4"
+                                     HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                     IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="DailyExists">
+                            <Setter TargetName="DailyDot" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Opacity" Value="0.18" /></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Opacity" Value="0.32" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Cell" Property="BorderBrush" Value="{StaticResource DateFocus}" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Cell" Property="Opacity" Value="0.45" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="DarkCalendarDay" TargetType="CalendarDayButton" BasedOn="{StaticResource CalendarCell}">
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding DayOfWeek}" Value="Saturday"><Setter Property="Foreground" Value="#AAC5DC" /></DataTrigger>
+            <DataTrigger Binding="{Binding DayOfWeek}" Value="Sunday"><Setter Property="Foreground" Value="#DFB2B4" /></DataTrigger>
+            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="{StaticResource DateMuted}" /></Trigger>
+            <Trigger Property="IsToday" Value="True"><Setter Property="BorderBrush" Value="{StaticResource info}" /></Trigger>
+            <Trigger Property="IsSelected" Value="True">
+                <Setter Property="Background" Value="{StaticResource DateSelected}" />
+                <Setter Property="Foreground" Value="{StaticResource DateFocus}" />
+            </Trigger>
+            <Trigger Property="IsBlackedOut" Value="True"><Setter Property="Opacity" Value="0.45" /></Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="DarkCalendarPeriod" TargetType="CalendarButton" BasedOn="{StaticResource CalendarCell}">
+        <Style.Triggers>
+            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="{StaticResource DateMuted}" /></Trigger>
+            <Trigger Property="HasSelectedDays" Value="True"><Setter Property="Background" Value="{StaticResource DateSelected}" /></Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="DarkCalendarItem" TargetType="CalendarItem">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CalendarItem">
+                    <ControlTemplate.Resources>
+                        <DataTemplate x:Key="{x:Static CalendarItem.DayTitleTemplateResourceKey}">
+                            <TextBlock Text="{Binding}" Foreground="{StaticResource DateMuted}" HorizontalAlignment="Center" Margin="0,3" />
+                        </DataTemplate>
+                    </ControlTemplate.Resources>
+                    <Border x:Name="PART_Root" Background="{StaticResource DateSurface}" BorderBrush="{StaticResource DateBorder}"
+                            BorderThickness="1" CornerRadius="4" Padding="5">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,0,2">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <Button x:Name="PART_PreviousButton" Style="{StaticResource CalendarCell}" Content="‹" AutomationProperties.Name="前へ" />
+                                <Button x:Name="PART_HeaderButton" Grid.Column="1" Style="{StaticResource CalendarCell}" />
+                                <Button x:Name="PART_NextButton" Grid.Column="2" Style="{StaticResource CalendarCell}" Content="›" AutomationProperties.Name="次へ" />
+                            </Grid>
+                            <Grid>
+                                <Grid x:Name="PART_MonthView">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
+                                        <ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" /><RowDefinition /><RowDefinition /><RowDefinition />
+                                        <RowDefinition /><RowDefinition /><RowDefinition />
+                                    </Grid.RowDefinitions>
+                                </Grid>
+                                <Grid x:Name="PART_YearView" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                </Grid>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding DisplayMode, RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Year">
+                            <Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_YearView" Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding DisplayMode, RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Decade">
+                            <Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_YearView" Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Root" Property="Opacity" Value="0.65" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="DarkCalendar" TargetType="Calendar">
+        <Setter Property="CalendarItemStyle" Value="{StaticResource DarkCalendarItem}" />
+        <Setter Property="CalendarDayButtonStyle" Value="{StaticResource DarkCalendarDay}" />
+        <Setter Property="CalendarButtonStyle" Value="{StaticResource DarkCalendarPeriod}" />
+    </Style>
+    <Style TargetType="Calendar" BasedOn="{StaticResource DarkCalendar}" />
+    <Style x:Key="WideCalendarDay" TargetType="CalendarDayButton" BasedOn="{StaticResource DarkCalendarDay}">
+        <Setter Property="MinHeight" Value="24" />
+    </Style>
+    <Style x:Key="WideCalendar" TargetType="Calendar" BasedOn="{StaticResource DarkCalendar}">
+        <Setter Property="CalendarDayButtonStyle" Value="{StaticResource WideCalendarDay}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Calendar">
+                    <Grid x:Name="PART_Root">
+                        <CalendarItem x:Name="PART_CalendarItem" Style="{TemplateBinding CalendarItemStyle}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="DatePicker">
+        <Setter Property="Background" Value="{StaticResource DateSurface}" />
+        <Setter Property="CalendarStyle" Value="{StaticResource DarkCalendar}" />
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="DatePicker">
+                    <Grid x:Name="PART_Root">
+                        <Border x:Name="InputBorder" Background="{TemplateBinding Background}" BorderBrush="{StaticResource DateBorder}"
+                                BorderThickness="1" CornerRadius="4">
+                            <DockPanel>
+                                <Button x:Name="PART_Button" DockPanel.Dock="Right" Style="{StaticResource CalendarCell}"
+                                        Content="▦" AutomationProperties.Name="カレンダーを開く" />
+                                <DatePickerTextBox x:Name="PART_TextBox" Foreground="{TemplateBinding Foreground}" Background="Transparent"
+                                                   BorderThickness="0" Padding="5,3" MinWidth="95" VerticalContentAlignment="Center" />
+                            </DockPanel>
+                        </Border>
+                        <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="InputBorder" Property="BorderBrush" Value="{StaticResource info}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="InputBorder" Property="BorderBrush" Value="{StaticResource DateFocus}" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="InputBorder" Property="Opacity" Value="0.5" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="SearchGroupHeading" TargetType="TextBlock">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Foreground" Value="#BADDC9" />
+    </Style>
+    <Style x:Key="SearchAction" TargetType="Button" BasedOn="{StaticResource Action}">
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="BorderBrush" Value="{StaticResource DateBorder}" />
+        <Setter Property="Margin" Value="0" />
+    </Style>
+    <Style x:Key="SearchTextInput" TargetType="TextBox">
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="CaretBrush" Value="{StaticResource DateText}" />
+        <Setter Property="Background" Value="#2D2D2D" />
+        <Setter Property="BorderBrush" Value="{StaticResource DateBorder}" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="{StaticResource info}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="{StaticResource DateFocus}" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Input" Property="Opacity" Value="0.5" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="SearchCheckBox" TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{StaticResource DateText}" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <DockPanel x:Name="Control" Background="Transparent">
+                        <Border x:Name="Box" DockPanel.Dock="Left" Width="18" Height="18" Margin="0,0,8,0"
+                                VerticalAlignment="Center" Background="#2D2D2D" BorderBrush="{StaticResource DateBorder}"
+                                BorderThickness="1" CornerRadius="4">
+                            <Path x:Name="Mark" Data="M 2,6 L 5,9 L 11,3" Stroke="#BADDC9" StrokeThickness="2"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        </Border>
+                        <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    </DockPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Box" Property="Background" Value="{StaticResource DateSelected}" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource info}" /></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource DateFocus}" /></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Control" Property="Opacity" Value="0.5" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="SearchDatePicker" TargetType="DatePicker" BasedOn="{StaticResource {x:Type DatePicker}}">
+        <Style.Resources>
+            <Style TargetType="DatePickerTextBox">
+                <Setter Property="CaretBrush" Value="{StaticResource DateText}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="DatePickerTextBox">
+                            <Grid Margin="4,0">
+                                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                                <TextBlock x:Name="Hint" Text="指定なし" Foreground="#B0BEC5" VerticalAlignment="Center"
+                                           IsHitTestVisible="False" Visibility="Collapsed" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="Text" Value="" />
+                                        <Condition Property="IsKeyboardFocused" Value="False" />
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="Hint" Property="Visibility" Value="Visible" />
+                                </MultiTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </Style.Resources>
+        <Setter Property="Background" Value="#2D2D2D" />
+        <Setter Property="MinHeight" Value="36" />
+    </Style>
+</ResourceDictionary>

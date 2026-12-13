@@ -213,7 +213,7 @@ try {
     $scripts = Join-Path $root '40_scripts/pwsh_scripts'
     $loader = Join-Path $scripts 'mdh.ps1'
     foreach ($name in @('mdh', 'mdh_common', 'mdh_init', 'mdh_daily', 'mdh_todo',
-            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management')) {
+            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
         if (-not (Test-Path -LiteralPath (Join-Path $scripts "$name.ps1") -PathType Leaf)) {
             throw "必須スクリプトがありません: $name.ps1"
         }
@@ -230,6 +230,8 @@ try {
             '50_settings/templates/TodoRoutine.md', '40_scripts/py_scripts/mdh_db/__main__.py',
             '40_scripts/py_scripts/mdh_db/management_cli.py',
             '40_scripts/py_scripts/mdh_clipboard.py',
+            '40_scripts/gui/MainWindow.xaml', '40_scripts/gui/Styles.xaml',
+            '40_scripts/gui/GuiMain.ps1', '40_scripts/gui/GuiRunner.ps1', '40_scripts/gui/GuiWorker.ps1',
             '40_scripts/py_scripts/mdh_db/requirements.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
             throw "必須ファイルがありません: $relative"

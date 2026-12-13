@@ -1,0 +1,812 @@
+param([switch]$VerboseMode, [switch]$ProfileMode)
+
+$ErrorActionPreference = 'Stop'
+$startup = [Diagnostics.Stopwatch]::StartNew()
+$mutex = $null
+$owned = $false
+$wpfLoaded = $false
+$timer = $null
+$copySuccessTimer = $null
+$script:job = $null
+$script:busy = $false
+$script:pendingFiles = $false
+$script:pendingLinks = $false
+$script:selecting = $false
+$script:filesStale = $false
+$script:linksStale = $false
+
+function Show-MdhGuiResult($State, $SummaryText, $Detail) {
+    $label, $brush = switch ($State) {
+        success { '成功', 'success' }
+        warning { '警告', 'warning' }
+        failure { '失敗', 'error' }
+        partial { '部分失敗', 'warning' }
+        skipped { 'スキップ', 'skipped' }
+        unknown { '結果不明', 'warning' }
+    }
+    $ui.Status.Text = $label
+    $ui.Status.Foreground = $window.Resources[$brush]
+    $ui.Summary.Text = $SummaryText
+    $ui.DetailText.Text = [string]$Detail
+    $ui.Details.IsEnabled = -not [string]::IsNullOrEmpty($Detail)
+    if ($ui.CopyDetails) { $ui.CopyDetails.IsEnabled = -not $script:busy -and $ui.Details.IsEnabled }
+    $ui.CopyFeedback.Text = ''
+}
+
+function Set-MdhGuiBusy([bool]$Value) {
+    $script:busy = $Value
+    foreach ($name in $operationButtons) { $ui[$name].IsEnabled = -not $Value }
+    if ($ui.CopyDetails) { $ui.CopyDetails.IsEnabled = -not $Value -and $ui.Details.IsEnabled }
+    $ui.HomeNotes.IsEnabled = $ui.FileNotes.IsEnabled = -not ($Value -or $script:filesStale)
+    if ($ui.SearchResults) { $ui.SearchResults.IsEnabled = -not $Value }
+    $ui.LinkButtons.IsEnabled = -not ($Value -or $script:linksStale)
+    if (-not $Value) {
+        foreach ($name in 'OpenSelected','SelectedDate','MonthCalendar','DailyList') {
+            $ui[$name].IsEnabled = -not $script:filesStale
+        }
+    }
+    else {
+        foreach ($name in 'OpenSelected','SelectedDate','MonthCalendar','DailyList') {
+            $ui[$name].IsEnabled = $false
+        }
+    }
+    $ui.Progress.Visibility = if ($Value) { 'Visible' } else { 'Collapsed' }
+    if (-not $Value) { $ui.Activity.Text = '' }
+}
+
+function Invoke-MdhGuiOperation([string]$Operation, [hashtable]$InputData) {
+    if ($script:busy) { return }
+    Set-MdhGuiBusy $true
+    try {
+        $timer.Start()
+        $ui.Activity.Text = "実行中: $Operation"
+        $script:job = Start-MdhGuiWorker $Operation -InputData $InputData -VerboseMode:$VerboseMode -ProfileMode:$ProfileMode
+        if ($Operation -in 'files','lists') { $script:job.Month = $InputData.date.Substring(0,7) }
+        if ($Operation -eq 'start') { $ui.NoOpen.IsChecked = $ui.SkipDb.IsChecked = $false }
+    }
+    catch {
+        $detail = $_.Exception.Message
+        try { $timer.Stop() } catch { Write-Verbose $_.Exception.Message -Verbose:$VerboseMode }
+        Set-MdhGuiBusy $false
+        if ($Operation -in 'files','links','lists') { Show-MdhGuiListFailure $Operation $detail }
+        if ($Operation -eq 'search') { Show-MdhGuiSearchNotice '検索を起動できませんでした。' }
+        if ($Operation -eq 'searchOptions') { Set-MdhGuiSearchOptions $null '候補を取得できません。手入力できます。' }
+        Show-MdhGuiResult failure '処理を起動できませんでした。' $detail
+    }
+}
+
+function Get-MdhGuiDateText([datetime]$Date) {
+    $Date.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Open-MdhGuiListedDaily([string]$Date) {
+    if ($script:busy -or $script:filesStale -or -not $Date -or -not $ui.DailyList.Items.Contains($Date)) { return }
+    Invoke-MdhGuiOperation openDaily @{ date = $Date }
+}
+
+function Request-MdhGuiLists {
+    if ($script:busy -or (-not $script:pendingFiles -and -not $script:pendingLinks)) { return }
+    $operation = if ($script:pendingFiles -and $script:pendingLinks) { 'lists' }
+        elseif ($script:pendingFiles) { 'files' } else { 'links' }
+    $arguments = if ($script:pendingFiles) { @{ date = Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate } } else { @{} }
+    $script:pendingFiles = $script:pendingLinks = $false
+    Invoke-MdhGuiOperation $operation $arguments
+}
+
+function Queue-MdhGuiLists([bool]$Files, [bool]$Links) {
+    $month = (Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate).Substring(0,7)
+    if ($Files) {
+        $script:pendingFiles = -not ($null -ne $script:job -and
+            $script:job.Operation -in 'files','lists' -and $script:job.Month -eq $month)
+    }
+    if ($Links -and ($null -eq $script:job -or $script:job.Operation -notin 'links','lists')) {
+        $script:pendingLinks = $true
+    }
+    Request-MdhGuiLists
+}
+
+function Show-MdhGuiListFailure([string]$Operation, [string]$Message) {
+    $notice = if ($Message) { "一覧を更新できませんでした。表示済みの情報は古い可能性があります。 $Message" }
+        else { '一覧を更新できませんでした。表示済みの情報は古い可能性があります。' }
+    if ($Operation -in 'files','lists') {
+        $script:filesStale = $true
+        $ui.HomeNotes.IsEnabled = $ui.FileNotes.IsEnabled = $false
+        $ui.HomeFilesMessage.Text = $notice
+        $ui.FilesMessage.Text = $notice
+        if ($ui.ContainsKey('DailyListEmpty')) {
+            $ui.DailyListEmpty.Visibility = 'Collapsed'
+            $ui.DailyListHeading.Text = "$script:observedMonth の日報（再取得が必要）"
+        }
+        if ($ui.ContainsKey('MonthCalendar')) { Mark-MdhGuiCalendarDays $ui.MonthCalendar @() }
+        if ($ui.ContainsKey('OpenSelected')) { $ui.OpenSelected.IsEnabled = $false }
+        if ($ui.ContainsKey('SelectedDate')) { $ui.SelectedDate.IsEnabled = $false }
+        if ($ui.ContainsKey('MonthCalendar')) { $ui.MonthCalendar.IsEnabled = $false }
+        if ($ui.ContainsKey('DailyList')) { $ui.DailyList.IsEnabled = $false }
+    }
+    if ($Operation -in 'links','lists') {
+        $script:linksStale = $true
+        $ui.LinkButtons.IsEnabled = $false
+        $ui.LinksMessage.Text = $notice
+    }
+}
+
+function Test-MdhGuiDailyCreated($Result) {
+    ($Result.operation -eq 'daily' -and $Result.data.SaveState -eq 'Created') -or
+        ($Result.operation -eq 'start' -and $Result.data.Daily.Save -eq 'Created')
+}
+
+function Add-MdhGuiNoteButtons($Panel, $Names) {
+    $Panel.Children.Clear()
+    foreach ($name in $Names) {
+        $button = [Windows.Controls.Button]::new()
+        $button.Content = $name
+        $button.Tag = $name
+        $button.Add_Click({ param($sender,$eventArgs) Invoke-MdhGuiOperation openNote @{ name = $sender.Tag } })
+        [void]$Panel.Children.Add($button)
+    }
+}
+
+function Mark-MdhGuiCalendarDays($Element, [string[]]$Dates) {
+    if ($Element -is [Windows.Controls.Primitives.CalendarDayButton]) {
+        if ($Element.DataContext -is [datetime] -and (Get-MdhGuiDateText $Element.DataContext) -cin $Dates) {
+            $Element.Tag = 'DailyExists'
+            $Element.ToolTip = '日報あり'
+        }
+        else {
+            $Element.ClearValue([Windows.FrameworkElement]::TagProperty)
+            $Element.ClearValue([Windows.FrameworkElement]::ToolTipProperty)
+        }
+        return
+    }
+    for ($index = 0; $index -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($Element); $index++) {
+        Mark-MdhGuiCalendarDays ([Windows.Media.VisualTreeHelper]::GetChild($Element, $index)) $Dates
+    }
+}
+
+function Set-MdhGuiListResult($Result) {
+    if ($Result.operation -eq 'files') {
+        if ($Result.status -ne 'success') {
+            Show-MdhGuiListFailure files $Result.detail
+            return
+        }
+        if ($Result.data.month -cne (Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate).Substring(0,7)) { return }
+        $script:filesStale = $false
+        $script:displayedMonth = $Result.data.month
+        $ui.HomeFilesMessage.Text = $ui.FilesMessage.Text = ''
+        $script:selecting = $true
+        try {
+            $ui.DailyList.ItemsSource = [string[]]$Result.data.dates
+            $count = $ui.DailyList.Items.Count
+            $ui.DailyListHeading.Text = "$($Result.data.month) の日報 ($count 件)"
+            $ui.DailyList.Visibility = if ($count) { 'Visible' } else { 'Collapsed' }
+            $ui.DailyListEmpty.Visibility = if ($count) { 'Collapsed' } else { 'Visible' }
+            Mark-MdhGuiCalendarDays $ui.MonthCalendar $Result.data.dates
+            if ($ui.SelectedDate.SelectedDate) {
+                $ui.DailyList.SelectedItem = Get-MdhGuiDateText $ui.SelectedDate.SelectedDate
+            }
+            Add-MdhGuiNoteButtons $ui.HomeNotes $Result.data.notes
+            Add-MdhGuiNoteButtons $ui.FileNotes $Result.data.notes
+        }
+        finally { $script:selecting = $false }
+        return
+    }
+
+    if ($Result.status -eq 'warning') {
+        $script:linksStale = $false
+        $ui.LinkButtons.Children.Clear()
+        $ui.LinksMessage.Text = $Result.summary
+        return
+    }
+    if ($Result.status -ne 'success') { Show-MdhGuiListFailure links $Result.detail; return }
+    $script:linksStale = $false
+    $ui.LinkButtons.Children.Clear()
+    $ui.LinksMessage.Text = ''
+    if (-not $Result.data.Count) { $ui.LinksMessage.Text = '登録リンクはありません。'; return }
+    $category = $null
+    for ($index = 0; $index -lt $Result.data.Count; $index++) {
+        $entry = $Result.data[$index]
+        if ($entry.Category -cne $category) {
+            $category = $entry.Category
+            $heading = [Windows.Controls.TextBlock]::new()
+            $heading.Text = $category
+            $heading.FontWeight = 'SemiBold'
+            [void]$ui.LinkButtons.Children.Add($heading)
+        }
+        $button = [Windows.Controls.Button]::new()
+        $button.Content = $entry.Name
+        $button.ToolTip = if ($entry.Issue) { $entry.Issue } else { $entry.Target }
+        $button.IsEnabled = -not $entry.Issue
+        [Windows.Controls.ToolTipService]::SetShowOnDisabled($button, $true)
+        $button.Tag = @{ index = $index; name = $entry.Name; target = $entry.Target }
+        $button.Add_Click({ param($sender,$eventArgs) Invoke-MdhGuiOperation launchLink $sender.Tag })
+        [void]$ui.LinkButtons.Children.Add($button)
+    }
+}
+
+function Set-MdhGuiPage([string]$Page) {
+    if ($Page -ne 'Home' -and $ui.Compact.IsChecked) {
+        $ui.Compact.IsChecked = $false
+        Set-MdhGuiMode
+    }
+    if ($script:currentPage -eq $Page) { return }
+    $script:currentPage = $Page
+    foreach ($name in 'Home','Files','SearchPage') {
+        $ui[$name].Visibility = if ($name -eq $Page) { 'Visible' } else { 'Collapsed' }
+    }
+    if ($Page -ne 'SearchPage') { Queue-MdhGuiLists $true ($Page -eq 'Home') }
+}
+
+function Update-MdhGuiSearchOptions {
+    if ($script:busy) { return }
+    Set-MdhGuiSearchOptions $null '候補を取得中…'
+    Invoke-MdhGuiOperation searchOptions
+}
+
+function Set-MdhGuiSearchOptions($Options, [string]$Message) {
+    foreach ($key in 'types','concepts') {
+        if ($Options -and ($Options[$key] -isnot [array] -or
+            @($Options[$key] | Where-Object { $_ -isnot [string] }).Count)) {
+            throw '検索条件の候補形式が正しくありません。'
+        }
+    }
+    foreach ($key in 'types','concepts') {
+        $control = if ($key -eq 'types') { $ui.SearchType } else { $ui.SearchConcept }
+        $text = $control.Text
+        $control.ItemsSource = if ($Options) { ,$Options[$key] } else { $null }
+        $control.Text = $text
+    }
+    $ui.SearchOptionsNotice.Text = $Message
+}
+
+function Invoke-MdhGuiSearch {
+    $criteria = @{ scope = [string]$ui.SearchScope.SelectedItem.Content }
+    foreach ($entry in @{ query='SearchQuery'; type='SearchType'; concept='SearchConcept' }.GetEnumerator()) {
+        if ($ui[$entry.Value].Text.Length) { $criteria[$entry.Key] = $ui[$entry.Value].Text }
+    }
+    foreach ($entry in @{ from='SearchFrom'; to='SearchTo' }.GetEnumerator()) {
+        if ($ui[$entry.Value].SelectedDate) { $criteria[$entry.Key] = Get-MdhGuiDateText $ui[$entry.Value].SelectedDate }
+    }
+    if ($ui.SearchStale.IsChecked) { $criteria.includeStale = $true }
+    if ($ui.SearchRelated.IsChecked) { $criteria.related = $true }
+    Invoke-MdhGuiOperation search $criteria
+}
+
+function Add-MdhGuiSearchText($Panel, [string]$Text, [string]$Color, [hashtable]$Open) {
+    $element = [Windows.Controls.TextBlock]::new()
+    $element.Text = $Text
+    $element.TextWrapping = 'Wrap'
+    $element.Margin = [Windows.Thickness]::new(4)
+    if ($Color) { $element.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($Color) }
+    if ($Open) {
+        $element.Tag = $Open
+        $element.Add_MouseLeftButtonDown({
+            param($sender,$eventArgs)
+            if ($eventArgs.ClickCount -eq 2) {
+                $eventArgs.Handled = $true
+                Invoke-MdhGuiOperation openSearchResult $sender.Tag
+            }
+        })
+    }
+    [void]$Panel.Children.Add($element)
+    return $element
+}
+
+function Add-MdhGuiSearchCard($Panel, $Hit, [string]$Source, [string]$SearchRoot, [switch]$Related) {
+    $card = [Windows.Controls.StackPanel]::new()
+    $card.Margin = [Windows.Thickness]::new(0,4,0,8)
+    $card.Background = [Windows.Media.BrushConverter]::new().ConvertFromString('#252526')
+    [void]$Panel.Children.Add($card)
+    $rowGroups = @($Hit.matches | Group-Object line | Sort-Object { [long]$_.Name })
+    $line = if ($Hit.kind -eq 'topic' -and -not $Related) { $Hit.topic_start_line }
+        elseif ($Hit.start_line) { $Hit.start_line } elseif ($rowGroups.Count) { [long]$rowGroups[0].Name }
+    $open = @{ source=$Source; searchRoot=$SearchRoot; path=$Hit.path; hash=$Hit.snapshot_hash; line=[long]$line }
+    $header = [Windows.Controls.DockPanel]::new()
+    [void]$card.Children.Add($header)
+    $button = [Windows.Controls.Button]::new()
+    $button.Content = '↗'
+    $button.ToolTip = if ($line) { '原文を開く' } else { '開始行がないためファイルを開く' }
+    $button.Tag = $open
+    [Windows.Controls.DockPanel]::SetDock($button,'Right')
+    $button.Add_Click({ param($sender) Invoke-MdhGuiOperation openSearchResult $sender.Tag })
+    [void]$header.Children.Add($button)
+    $title = if ($Hit.title) { $Hit.title } else { $Hit.kind }
+    $heading = [Windows.Controls.StackPanel]::new()
+    [void]$header.Children.Add($heading)
+    $sourceLabel = if ($Source -eq 'daily') { 'Daily' } else { 'QuickNotes' }
+    $metadata = @($Hit.day, $sourceLabel) | Where-Object { $_ }
+    $info = Add-MdhGuiSearchText $heading ($metadata -join ' · ') '#B0BEC5'
+    $info.FontSize = 12
+    $name = Add-MdhGuiSearchText $heading $title '#BAE1FF' $open
+    $name.FontSize = 18
+    $name.FontWeight = [Windows.FontWeights]::SemiBold
+    if ($Hit.status -eq 'STALE') { $null = Add-MdhGuiSearchText $card 'STALE · 索引時点' '#F2C6A0' }
+    if ($Related) {
+        foreach ($reason in $Hit.reasons) {
+            $evidence = @($reason.trigger_terms) + @($reason.title_terms) + @($reason.body_terms)
+            $null = Add-MdhGuiSearchText $card "$($reason.concept) · $($evidence -join ' / ')" '#BADDC9'
+        }
+        return
+    }
+    $null = Add-MdhGuiSearchText $card "$($rowGroups.Count)行・$(@($Hit.matches | Where-Object { $_ }).Count)箇所一致"
+    $bySection = @($rowGroups | Group-Object { $_.Group[0].section_start })
+    $rowText = @{}
+    foreach ($indexed in $Hit.lines) { $rowText[[long]$indexed.line] = $indexed.text }
+    foreach ($section in $bySection) {
+        $sectionTitle = $section.Group[0].Group[0].section_title
+        if ($sectionTitle) { $null = Add-MdhGuiSearchText $card $sectionTitle '#BADDC9' }
+        foreach ($row in $section.Group) {
+            $rowLine = [long]$row.Name
+            $target = $open.Clone()
+            $target.line = $rowLine
+            $text = if ($rowText.ContainsKey($rowLine)) { $rowText[$rowLine] }
+                else { '一致語句のみ · ' + ($row.Group.excerpt -join ' / ') }
+            $label = Add-MdhGuiSearchText $card $text $null $target
+            if ($rowText.ContainsKey($rowLine)) {
+                $chars = [regex]::Matches($text, '[\uD800-\uDBFF][\uDC00-\uDFFF]|.')
+                $cursor = 0
+                $label.Inlines.Clear()
+                foreach ($match in ($row.Group | Sort-Object column)) {
+                    $offset = [int]$match.column - 1
+                    if ($offset -lt 0 -or $offset -ge $chars.Count) { continue }
+                    $start = $chars[$offset].Index
+                    $word = [string]$match.excerpt
+                    if ($start -lt $cursor -or $start + $word.Length -gt $text.Length -or
+                        $text.Substring($start,$word.Length) -cne $word) { continue }
+                    [void]$label.Inlines.Add($text.Substring($cursor,$start-$cursor))
+                    $highlight = [Windows.Documents.Run]::new($word)
+                    $highlight.FontWeight = [Windows.FontWeights]::Bold
+                    $highlight.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#F3D093')
+                    [void]$label.Inlines.Add($highlight)
+                    $cursor = $start + $word.Length
+                }
+                [void]$label.Inlines.Add($text.Substring($cursor))
+            }
+        }
+    }
+}
+
+function Show-MdhGuiSearchNotice([string]$Message) {
+    if ($script:hasSearchResult) { $Message += ' 前回の結果と適用条件を表示しています。' }
+    $ui.SearchNotice.Text = $Message
+}
+
+function Format-MdhGuiSearchConditions($Conditions) {
+    $parts = @(
+        "対象 $($Conditions.scope)"
+        if ($Conditions.query) { "キーワード「$($Conditions.query)」" }
+        if ($Conditions.from) { "$($Conditions.from) 以降" }
+        if ($Conditions.to) { "$($Conditions.to) 以前" }
+        if ($Conditions.type) { "Type $($Conditions.type)" }
+        if ($Conditions.concept) { "Concept $($Conditions.concept)" }
+        if ($Conditions.includeStale) { 'STALEを含む' }
+        if ($Conditions.related) { '関連候補あり' }
+    )
+    '適用条件　' + ($parts -join ' / ')
+}
+
+function Set-MdhGuiSearchResult($Result) {
+    if ($Result.status -eq 'failure') {
+        Show-MdhGuiSearchNotice '検索に失敗しました。'
+        $detail = @(
+            $Result.detail
+            $Result.data.response.diagnostics.message
+            $Result.data.response.sources.daily.response.diagnostics.message
+            $Result.data.response.sources.quicknotes.diagnostics.message
+        ) | Where-Object { $_ } | Select-Object -Unique
+        Show-MdhGuiResult failure '検索に失敗しました。' ($detail -join [Environment]::NewLine)
+        return
+    }
+    $response = $Result.data.response
+    if ($response -isnot [Collections.IDictionary] -or $response.exit_code -isnot [long] -or
+        $response.diagnostics -isnot [array]) { throw '検索結果の形式が正しくありません。' }
+    $conditions = Format-MdhGuiSearchConditions $Result.data.conditions
+    # Build the view off-screen so a failed conversion leaves the old view intact.
+    $view = [Windows.Controls.StackPanel]::new()
+    $returned = 0
+    $related = @()
+    $status = [Collections.Generic.List[string]]::new()
+    foreach ($diagnostic in $response.diagnostics) {
+        if ($diagnostic.message) { $status.Add("$($diagnostic.code) · $($diagnostic.message)") }
+    }
+    foreach ($excluded in $response.excluded_sources) { $status.Add("$($excluded.source) · 対象外 ($($excluded.reason))") }
+    foreach ($source in 'daily','quicknotes') {
+        if ($response.sources) {
+            $part = $response.sources[$source]
+            if (-not $part) { continue }
+            $data = if ($source -eq 'daily') { $part.response.result } else { $part.result }
+            $diagnostics = if ($source -eq 'daily') { $part.response.diagnostics } else { $part.diagnostics }
+        } elseif ($source -eq 'daily') { $data = $response.result; $diagnostics = $response.diagnostics }
+        else { continue }
+        foreach ($diagnostic in $diagnostics) {
+            if ($response.sources -and $diagnostic.message) { $status.Add("$source · $($diagnostic.code) · $($diagnostic.message)") }
+        }
+        if (-not $data) { continue }
+        if ($data.incomplete) { $status.Add("$source · 不完全") }
+        if ($data.stale_in_scope) { $status.Add("$source · STALE $($data.stale_in_scope)件") }
+        foreach ($hit in $data.hits) {
+            Add-MdhGuiSearchCard $view $hit $source $Result.data.roots[$source]
+            $returned++
+        }
+        if ($data.related) { $related = @($data.related.hits) }
+    }
+    if ($related.Count) {
+        $box = [Windows.Controls.Expander]::new()
+        $box.Header = "関連候補 ($($related.Count))"
+        $items = [Windows.Controls.StackPanel]::new()
+        $box.Content = $items
+        foreach ($hit in $related) { Add-MdhGuiSearchCard $items $hit daily $Result.data.roots.daily -Related }
+        [void]$view.Children.Add($box)
+    }
+    $count = if ($response.search_window) {
+        "直接一致 $($response.search_window.total_groups)件 / 表示 $returned 件 / 省略 $($response.search_window.omitted_groups)件 / $($response.search_window.total_matching_lines)一致行"
+    } else { "直接一致 $returned 件" }
+    $summary = (@($conditions,$count) + $status.ToArray()) -join [Environment]::NewLine
+    Show-MdhGuiResult $Result.status $Result.summary ($status -join [Environment]::NewLine)
+    $ui.SearchResults.Content = $view
+    $ui.SearchSummary.Text = $summary
+    $ui.SearchNotice.Text = if ($Result.status -eq 'partial') { '一部の検索元から結果を取得できませんでした。' } else { '' }
+    $script:hasSearchResult = $true
+}
+
+function Set-MdhGuiMode {
+    $window.WindowState = 'Normal'
+    $compactMode = $ui.Compact.IsChecked
+    $ui.Sidebar.Visibility = if ($compactMode) { 'Collapsed' } else { 'Visible' }
+    $ui.HomeHeading.Visibility = if ($compactMode) { 'Collapsed' } else { 'Visible' }
+    $ui.CompactSearch.Visibility = if ($compactMode) { 'Visible' } else { 'Collapsed' }
+    $ui.CompactFiles.Visibility = if ($compactMode) { 'Visible' } else { 'Collapsed' }
+    $ui.Compact.Content = if ($compactMode) { 'Full' } else { 'Compact' }
+    $window.Width = if ($compactMode) { 420 } else { 860 }
+    $window.Height = if ($compactMode) { [math]::Min(690, [Windows.SystemParameters]::WorkArea.Height) } else { 680 }
+}
+
+function Update-MdhGuiOperation {
+    if ($null -eq $script:job) {
+        try { $timer.Stop() } catch { Write-Verbose $_.Exception.Message -Verbose:$VerboseMode }
+        return
+    }
+    $completed = $false
+    try {
+        $completed = Test-MdhGuiWorkerComplete $script:job
+        if (-not $completed) { return }
+        $render = [Diagnostics.Stopwatch]::StartNew()
+        $timer.Stop()
+        $result = Receive-MdhGuiWorker $script:job -VerboseMode:$VerboseMode -ProfileMode:$ProfileMode
+        if ($result.operation -eq 'lists') {
+            if ($result.status -eq 'success') {
+                Set-MdhGuiListResult $result.data.files
+                Set-MdhGuiListResult $result.data.links
+            }
+            else { Show-MdhGuiListFailure lists $result.detail }
+        }
+        elseif ($result.operation -eq 'searchOptions') { Set-MdhGuiSearchOptions $result.data $result.summary }
+        elseif ($result.operation -eq 'search') { Set-MdhGuiSearchResult $result }
+        elseif ($result.operation -in 'files','links') { Set-MdhGuiListResult $result }
+        else {
+            Show-MdhGuiResult $result.status $result.summary $result.detail
+            if ($result.operation -eq 'mdcopy' -and $result.status -eq 'success') {
+                $ui.MarkdownCopy.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#BADDC9')
+                $copySuccessTimer.Start()
+            }
+            if (Test-MdhGuiDailyCreated $result) {
+                $script:pendingFiles = $true
+            }
+        }
+    }
+    catch {
+        $message = if (-not $completed) {
+            if ($script:job.Operation -in 'daily','start','todo','updateLinks') {
+                '日報が更新済みの場合があります。処理の終了を確認するまで操作を保留します。'
+            } else { '処理の終了を確認するまで操作を保留します。' }
+        } elseif ($script:job.Operation -in 'daily','start','todo','updateLinks') {
+            '日報が更新済みの場合があります。再実行の前に確認してください。'
+        } else { '処理結果を確認できませんでした。' }
+        if ($script:job.Operation -in 'files','links','lists') {
+            Show-MdhGuiListFailure $script:job.Operation $_.Exception.Message
+        }
+        elseif ($completed -and $script:job.Operation -in 'daily','start') {
+            $script:filesStale = $true
+            $script:pendingFiles = $true
+            $notice = '書込結果の回収に失敗しました。日報一覧はSTALEです。安全な再取得後に再確認してください。'
+            try {
+                $ui.HomeFilesMessage.Text = $notice
+                $ui.FilesMessage.Text = $notice
+                if ($ui.ContainsKey('DailyListEmpty')) {
+                    $ui.DailyListEmpty.Visibility = 'Collapsed'
+                    $ui.DailyListHeading.Text = "$script:observedMonth の日報（再取得が必要）"
+                }
+                if ($ui.ContainsKey('MonthCalendar')) { Mark-MdhGuiCalendarDays $ui.MonthCalendar @() }
+                $ui.OpenSelected.IsEnabled = $false
+                $ui.SelectedDate.IsEnabled = $false
+                $ui.MonthCalendar.IsEnabled = $false
+                $ui.DailyList.IsEnabled = $false
+                $ui.HomeNotes.IsEnabled = $ui.FileNotes.IsEnabled = $false
+            }
+            catch {
+                Write-Verbose $_.Exception.Message -Verbose:$VerboseMode
+            }
+        }
+        if ($script:job.Operation -eq 'search') { Show-MdhGuiSearchNotice '検索結果を確認できませんでした。' }
+        if ($script:job.Operation -eq 'searchOptions') { Set-MdhGuiSearchOptions $null '候補を取得できません。手入力できます。' }
+        if ($script:job.Operation -eq 'mdcopy') {
+            $message = if ($completed) { 'コピー結果を確認できませんでした。クリップボードの内容を確認してください。' }
+                else { '処理の終了を確認するまで操作を保留します。クリップボードの内容を確認してください。' }
+            Show-MdhGuiResult unknown $message ''
+        } else {
+            Show-MdhGuiResult unknown $message $_.Exception.Message
+        }
+    }
+    finally {
+        if ($completed) {
+            try { $script:job.Process.Dispose() }
+            finally {
+                $script:job = $null
+                Set-MdhGuiBusy $false
+            }
+        }
+    }
+    if ($completed -and ($script:pendingFiles -or $script:pendingLinks)) { Request-MdhGuiLists }
+    if ($completed -and $ProfileMode) {
+        Write-Host ('[MDH GUI] 結果表示の反映処理 {0:F0} ms' -f $render.Elapsed.TotalMilliseconds)
+    }
+}
+
+try {
+    if (-not $IsWindows -or $PSVersionTable.PSVersion -lt [version]'7.1' -or
+        [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+        throw 'Windows の PowerShell 7.1 以上と STA が必要です。'
+    }
+    Add-Type -AssemblyName PresentationFramework
+    $wpfLoaded = $true
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mutex = [Threading.Mutex]::new($false, "Local\MarkdownDailyHelper.Gui.$sid")
+    try { $owned = $mutex.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $owned = $true }
+    if (-not $owned) { throw 'MDH GUIは既に起動しています。' }
+
+    . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
+    $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainWindow.xaml')))
+    $styles = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Styles.xaml')))
+    $window.Resources.MergedDictionaries.Add($styles)
+    $ui = @{}
+    $operationButtons = @('MarkdownCopy','Start','UpdateDaily','UpdateTodo','UpdateSelected','UpdatePrevious','OpenToday',
+        'OpenPrevious','OpenTodo','OpenFilesTodo','ReloadLinks','EditLinks','UpdateLinks','OpenSelected','ReloadFiles','RunSearch')
+    foreach ($name in $operationButtons + @('Compact','OnTop','Unpinned','Sidebar','CollapseNav','GoHome','GoFiles','GoSearch','CompactSearch','SearchPage','SearchScope','SearchAdvanced','SearchOptionsNotice','SearchQuery','SearchFrom','SearchTo','SearchType','SearchConcept','SearchStale','SearchRelated','ClearSearch','SearchSummary','SearchNotice','SearchResults','Home','HomeHeading','Files',
+        'HomePanels','DailyLayout','CalendarPanel','CompactFiles','HomeNotes','FileNotes','HomeFilesMessage','FilesMessage','LinkButtons','LinksMessage','SkipDb','NoOpen',
+        'UpdateDate','SelectedDate','MonthCalendar','DailyList','DailyListHeading','DailyListEmpty','Progress','Activity','Status','Summary','Details','DetailText',
+        'CopyDetails','CopyFeedback','VersionLabel')) {
+        $ui[$name] = $window.FindName($name)
+    }
+    $version = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../VERSION')).Trim()
+    $ui.VersionLabel.Text = "MDH $version"
+
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(50)
+    $tick = [EventHandler]{ Update-MdhGuiOperation }
+    $timer.Add_Tick($tick)
+    $ui.UpdateDate.SelectedDate = $ui.SelectedDate.SelectedDate = $ui.MonthCalendar.SelectedDate = [datetime]::Today
+    $ui.Start.Add_Click({
+        Invoke-MdhGuiOperation start @{ noOpen = [bool]$ui.NoOpen.IsChecked; skipDb = [bool]$ui.SkipDb.IsChecked }
+    })
+    $ui.UpdateDaily.Add_Click({ Invoke-MdhGuiOperation daily })
+    $ui.UpdateTodo.Add_Click({ Invoke-MdhGuiOperation todo })
+    $ui.UpdateSelected.Add_Click({
+        if ($ui.UpdateDate.SelectedDate) { Invoke-MdhGuiOperation daily @{ date = Get-MdhGuiDateText $ui.UpdateDate.SelectedDate } }
+    })
+    $ui.UpdatePrevious.Add_Click({
+        if ($ui.UpdateDate.SelectedDate) {
+            Invoke-MdhGuiOperation daily @{ date = Get-MdhGuiDateText $ui.UpdateDate.SelectedDate; previous = $true }
+        }
+    })
+    $ui.OpenToday.Add_Click({ Invoke-MdhGuiOperation openDaily })
+    $ui.OpenPrevious.Add_Click({ Invoke-MdhGuiOperation openPrevious })
+    $ui.OpenTodo.Add_Click({ Invoke-MdhGuiOperation openTodo })
+    $ui.OpenFilesTodo.Add_Click({ Invoke-MdhGuiOperation openTodo })
+    $ui.OpenSelected.Add_Click({
+        if ($ui.SelectedDate.SelectedDate) {
+            Invoke-MdhGuiOperation openDaily @{ date = Get-MdhGuiDateText $ui.SelectedDate.SelectedDate }
+        }
+    })
+    $ui.ReloadFiles.Add_Click({ Queue-MdhGuiLists $true $false })
+    $ui.ReloadLinks.Add_Click({ Queue-MdhGuiLists $false $true })
+    $ui.EditLinks.Add_Click({ Invoke-MdhGuiOperation editLinks })
+    $ui.UpdateLinks.Add_Click({ Invoke-MdhGuiOperation updateLinks })
+    $ui.GoHome.Add_Click({ Set-MdhGuiPage Home })
+    $ui.GoFiles.Add_Click({ Set-MdhGuiPage Files })
+    $ui.CompactFiles.Add_Click({ Set-MdhGuiPage Files })
+    $ui.GoSearch.Add_Click({ Set-MdhGuiPage SearchPage })
+    $ui.CompactSearch.Add_Click({ Set-MdhGuiPage SearchPage })
+    $ui.RunSearch.Add_Click({ Invoke-MdhGuiSearch })
+    $ui.SearchPage.Add_KeyDown({
+        param($sender,$eventArgs)
+        if ($eventArgs.Key -eq 'Enter' -and $eventArgs.OriginalSource -is [Windows.Controls.TextBox] -and
+            -not ($ui.SearchType.IsDropDownOpen -or $ui.SearchConcept.IsDropDownOpen)) {
+            $eventArgs.Handled = $true
+            Invoke-MdhGuiSearch
+        }
+    })
+    foreach ($fieldGroup in 'SearchDateFields','SearchClassFields') {
+        $window.FindName($fieldGroup).Add_SizeChanged({
+            param($sender, $eventArgs)
+            if (-not $eventArgs.WidthChanged) { return }
+            $wide = $eventArgs.NewSize.Width -ge 332
+            $sender.Columns = if ($wide) { 2 } else { 1 }
+            $gap = if ($wide) { 6 } else { 0 }
+            $sender.Children[0].Margin = [Windows.Thickness]::new(0,0,$gap,8)
+            $sender.Children[1].Margin = [Windows.Thickness]::new($gap,0,0,8)
+        })
+    }
+    $ui.SearchAdvanced.Add_Expanded({ Update-MdhGuiSearchOptions })
+    foreach ($picker in $ui.SearchType,$ui.SearchConcept) {
+        $picker.Add_DropDownOpened({ Update-MdhGuiSearchOptions })
+    }
+    $ui.ClearSearch.Add_Click({
+        $ui.SearchScope.SelectedIndex = 1
+        $ui.SearchQuery.Clear()
+        $ui.SearchType.SelectedIndex = $ui.SearchConcept.SelectedIndex = -1
+        $ui.SearchType.Text = $ui.SearchConcept.Text = ''
+        $ui.SearchFrom.SelectedDate = $ui.SearchTo.SelectedDate = $null
+        $ui.SearchStale.IsChecked = $ui.SearchRelated.IsChecked = $false
+    })
+    $ui.CollapseNav.Add_Click({
+        $collapsed = $ui.GoHome.Content -ne '⌂'
+        $ui.Sidebar.Width = if ($collapsed) { 49 } else { 114 }
+        $ui.GoHome.Content = if ($collapsed) { '⌂' } else { '⌂ Home' }
+        $ui.GoSearch.Content = if ($collapsed) { '⌕' } else { '⌕ Search' }
+        $ui.GoFiles.Content = if ($collapsed) { '▱' } else { '▱ MDH Files' }
+    })
+    $ui.Compact.Add_Click({
+        Set-MdhGuiMode
+        if ($ui.Compact.IsChecked) { Set-MdhGuiPage Home }
+    })
+    $ui.OnTop.Add_Click({
+        $window.Topmost = [bool]$ui.OnTop.IsChecked
+        $ui.Unpinned.Visibility = if ($window.Topmost) { 'Collapsed' } else { 'Visible' }
+        $ui.OnTop.ToolTip = if ($window.Topmost) { '最前面表示 ON' } else { '最前面表示 OFF' }
+    })
+    $window.Add_SizeChanged({
+        $ui.HomePanels.Columns = if ($ui.Compact.IsChecked -or $window.ActualWidth -lt 640) { 1 } else { 2 }
+    })
+    $ui.DailyLayout.Add_SizeChanged({
+        param($sender, $eventArgs)
+        if (-not $eventArgs.WidthChanged) { return }
+        $contentWidth = $eventArgs.NewSize.Width
+        if ($contentWidth -le 0) { return }
+        $ui.MonthCalendar.Width = [math]::Min(336, $contentWidth)
+        if ($contentWidth -lt 490) {
+            [Windows.Controls.DockPanel]::SetDock($ui.CalendarPanel, 'Top')
+            $ui.CalendarPanel.Margin = [Windows.Thickness]::new(0,0,0,12)
+        }
+        else {
+            [Windows.Controls.DockPanel]::SetDock($ui.CalendarPanel, 'Left')
+            $ui.CalendarPanel.Margin = [Windows.Thickness]::new(0,0,12,0)
+        }
+    })
+    $ui.SelectedDate.Add_SelectedDateChanged({
+        if ($script:selecting -or -not $ui.SelectedDate.SelectedDate) { return }
+        $script:selecting = $true
+        try {
+            $ui.MonthCalendar.SelectedDate = $ui.SelectedDate.SelectedDate
+            $ui.MonthCalendar.DisplayDate = $ui.SelectedDate.SelectedDate
+            if ($ui.SelectedDate.SelectedDate) {
+                $ui.DailyList.SelectedItem = Get-MdhGuiDateText $ui.SelectedDate.SelectedDate
+            }
+        }
+        finally { $script:selecting = $false }
+    })
+    $ui.MonthCalendar.Add_SelectedDatesChanged({
+        if (-not $script:selecting -and $ui.MonthCalendar.SelectedDate) {
+            $ui.SelectedDate.SelectedDate = $ui.MonthCalendar.SelectedDate
+        }
+    })
+    $script:observedMonth = (Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate).Substring(0,7)
+    $ui.MonthCalendar.Add_DisplayDateChanged({
+        $month = (Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate).Substring(0,7)
+        if ($month -eq $script:observedMonth) { return }
+        $script:observedMonth = $month
+        $ui.DailyListHeading.Text = "$month の日報"
+        $ui.DailyListEmpty.Visibility = 'Collapsed'
+        if ($script:displayedMonth -ne $month) {
+            $script:displayedMonth = $null
+            Mark-MdhGuiCalendarDays $ui.MonthCalendar @()
+            $wasSelecting = $script:selecting
+            $script:selecting = $true
+            try {
+                $ui.DailyList.ItemsSource = $null
+                $ui.DailyList.Visibility = 'Collapsed'
+            }
+            finally { $script:selecting = $wasSelecting }
+        }
+        Queue-MdhGuiLists $true $false
+    })
+    $ui.DailyList.Add_PreviewMouseLeftButtonDown({
+        param($sender, $eventArgs)
+        if ($eventArgs.ClickCount -ne 2 -or $eventArgs.OriginalSource -isnot [Windows.DependencyObject]) { return }
+        $row = [Windows.Controls.ItemsControl]::ContainerFromElement($sender, $eventArgs.OriginalSource)
+        if ($row -is [Windows.Controls.ListBoxItem]) {
+            $eventArgs.Handled = $true
+            Open-MdhGuiListedDaily $row.Content
+        }
+    })
+    $ui.DailyList.Add_PreviewKeyDown({
+        param($sender, $eventArgs)
+        if ($eventArgs.Key -ne 'Enter') { return }
+        $eventArgs.Handled = $true
+        if (-not $eventArgs.IsRepeat) { Open-MdhGuiListedDaily $sender.SelectedItem }
+    })
+    $ui.DailyList.Add_SelectionChanged({
+        if (-not $script:selecting -and $ui.DailyList.SelectedItem) {
+            $ui.SelectedDate.SelectedDate = [datetime]::ParseExact($ui.DailyList.SelectedItem, 'yyyy-MM-dd',
+                [Globalization.CultureInfo]::InvariantCulture)
+        }
+    })
+    $window.Add_ContentRendered({
+        if (-not $script:listsInitialized) {
+            $script:listsInitialized = $true
+            Set-MdhGuiPage Home
+        }
+    })
+    $copySuccessTimer = [Windows.Threading.DispatcherTimer]::new()
+    $copySuccessTimer.Interval = [TimeSpan]::FromSeconds(1.5)
+    $copySuccessTick = [EventHandler]{
+        $copySuccessTimer.Stop()
+        $ui.MarkdownCopy.ClearValue([Windows.Controls.Control]::ForegroundProperty)
+    }
+    $copySuccessTimer.Add_Tick($copySuccessTick)
+    $ui.MarkdownCopy.Add_Click({
+        if ($script:busy) { return }
+        $copySuccessTimer.Stop()
+        $ui.MarkdownCopy.ClearValue([Windows.Controls.Control]::ForegroundProperty)
+        Invoke-MdhGuiOperation mdcopy
+    })
+    $ui.CopyDetails.Add_Click({
+        if ($script:busy -or -not $ui.Details.IsEnabled) { return }
+        try {
+            [Windows.Clipboard]::SetText($ui.DetailText.Text)
+            $ui.CopyFeedback.Text = 'コピーしました。'
+        }
+        catch { $ui.CopyFeedback.Text = 'コピーできませんでした。' }
+    })
+    $window.Add_Closing({
+        param($sender, $eventArgs)
+        if ($script:busy) {
+            $eventArgs.Cancel = $true
+            $ui.Activity.Text = '処理が完了してから閉じてください。'
+        }
+    })
+    if ($ProfileMode) {
+        $window.Add_ContentRendered({
+            if ($startup.IsRunning) {
+                $startup.Stop()
+                Write-Host ('[MDH GUI] 起動から初回描画 {0:F0} ms' -f $startup.Elapsed.TotalMilliseconds)
+            }
+        })
+    }
+    [void]$window.ShowDialog()
+}
+catch {
+    $message = "MDH GUIを起動できません。`n$($_.Exception.Message)"
+    if ($VerboseMode -or $ProfileMode) { Write-Warning $message }
+    elseif ($wpfLoaded) { [void][Windows.MessageBox]::Show($message, 'Markdown Daily Helper') }
+    else {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            [void][Windows.Forms.MessageBox]::Show($message, 'Markdown Daily Helper')
+        }
+        catch { [Console]::Error.WriteLine($message) }
+    }
+    exit 1
+}
+finally {
+    if ($copySuccessTimer) {
+        $copySuccessTimer.Stop()
+        $copySuccessTimer.Remove_Tick($copySuccessTick)
+    }
+    if ($timer) {
+        try { $timer.Stop() } catch { Write-Verbose $_.Exception.Message -Verbose:$VerboseMode }
+        if ($tick) { $timer.Remove_Tick($tick) }
+    }
+    if ($script:job) { $script:job.Process.Dispose() }
+    if ($owned) { $mutex.ReleaseMutex() }
+    if ($mutex) { $mutex.Dispose() }
+}

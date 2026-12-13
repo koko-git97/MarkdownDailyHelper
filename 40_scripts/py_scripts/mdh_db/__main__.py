@@ -36,14 +36,17 @@ def _arguments(argv):
     quicknotes = commands.add_parser("quicknotes", add_help=False)
     quicknotes.add_argument("--root", type=_absolute, required=True)
     quicknotes.add_argument("--query", required=True)
-    for operation in ("status", "sync", "rebuild", "search"):
+    for operation in ("status", "sync", "rebuild", "search", "search-options"):
         command = commands.add_parser(operation, add_help=False)
         command.add_argument("--store", type=_absolute, required=True)
-        command.add_argument("--daily-root", type=_absolute, required=operation in ("sync", "rebuild"))
+        command.add_argument("--daily-root", type=_absolute, required=operation in ("sync", "rebuild", "search-options"))
         if operation == "rebuild":
             command.add_argument("--only-if-uninitialized", action="store_true")
         if operation == "sync":
             command.add_argument("--confirm-deletion", action="append", default=[])
+        if operation == "search-options":
+            command.add_argument("--config", type=_absolute, required=True)
+            command.add_argument("--expected-config-hash", required=True)
         if operation == "search":
             command.add_argument("--query", required=True)
             command.add_argument("--from", dest="after", type=_date)
@@ -121,6 +124,23 @@ def _execute(args):
                 error = DailyRootMismatch(result["daily_root"], result["configured_daily_root"])
                 return 4, result, [_diagnostic("DAILY_ROOT_MISMATCH", error)]
             return 0, result, []
+        if operation == "search-options":
+            from .aggregate import decode_config, read_concepts
+            from .aggregate_cli import _config_snapshot
+
+            options = {"types": [], "concepts": []}
+            diagnostics = []
+            try:
+                snapshot = _config_snapshot(args.config, args.expected_config_hash)
+                options["concepts"] = [item.name for item in read_concepts(decode_config(snapshot.decode("utf-8-sig")))]
+            except (OSError, ValueError) as error:
+                diagnostics.append(_diagnostic("INVALID_CONCEPT_CONFIG", error))
+            try:
+                options["types"] = generation.search_types_active(args.store, args.daily_root)
+            except (DailyRootMismatch, DatabaseIntegrityError, SchemaVersionError, sqlite3.Error,
+                    OSError, generation.GenerationError) as error:
+                diagnostics.append(_diagnostic("TYPE_OPTIONS_UNAVAILABLE", error))
+            return 0, options, diagnostics
         if operation == "search":
             concept = None
             concepts = ()
@@ -141,7 +161,8 @@ def _execute(args):
             response = generation.search_active(args.store, args.query, include_stale=args.include_stale,
                                                 after=args.after, before=args.before, root=args.daily_root,
                                                 type_filter=args.type_filter, concept=concept,
-                                                related_concepts=tuple(concepts) if args.related else None)
+                                                related_concepts=tuple(concepts) if args.related else None,
+                                                include_topic_locations=True)
             result = asdict(response)
             if response.related is None:
                 result.pop("related")
@@ -150,6 +171,10 @@ def _execute(args):
             for hit, original in zip(result["hits"], response.hits):
                 if not extracted:
                     hit.pop("start_line", None)
+                if not original.lines:
+                    hit.pop("lines")
+                if original.topic_start_line is None:
+                    hit.pop("topic_start_line")
                 hit["from_last_good_snapshot"] = original.from_last_good_snapshot
             return 0, result, []
         if operation == "sync":
@@ -176,7 +201,7 @@ def _execute(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    operation = argv[0] if argv and argv[0] in {"status", "sync", "rebuild", "search", "quicknotes", "environment"} else None
+    operation = argv[0] if argv and argv[0] in {"status", "sync", "rebuild", "search", "search-options", "quicknotes", "environment"} else None
     try:
         args = _arguments(argv)
     except ValueError as error:

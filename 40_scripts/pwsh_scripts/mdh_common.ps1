@@ -95,7 +95,7 @@ function Write-MdhPerformanceProfile {
 
 function Get-MdhPublicCommandNames {
     'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch',
-    'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy'
+    'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy', 'mdgui'
 }
 
 # 許可されたパス参照を一度だけ展開する。
@@ -295,9 +295,13 @@ function Open-IfExist {
 
         [switch]$RequireCode,
         [System.Collections.IDictionary]$ProfileDetail,
-        [ref]$SkippedPaths
+        [ref]$SkippedPaths,
+        [ValidateRange(0,2147483647)][int]$LineNumber
     )
 
+    if ($LineNumber -and (-not $RequireCode -or $Path.Count -ne 1)) {
+        throw '行指定にはVS Codeと単一のファイルが必要です。'
+    }
     $existingPaths = [Collections.Generic.List[string]]::new()
     foreach ($targetPath in $Path) {
         if (-not (Test-Path -LiteralPath $targetPath)) {
@@ -323,15 +327,17 @@ function Open-IfExist {
         $timer = if ($ProfileDetail) { [Diagnostics.Stopwatch]::StartNew() }
         if ($ProfileDetail) { $ProfileDetail.OpenCliCalls++ }
         try {
+            $targets = if ($LineNumber) { @("$($existingPaths[0]):$LineNumber") } else { $existingPaths.ToArray() }
+            $gotoOption = if ($LineNumber) { '--goto ' } else { '' }
             if ($IsWindows -and [IO.Path]::GetExtension($code.Source) -in '.cmd', '.bat') {
                 $start = [Diagnostics.ProcessStartInfo]::new()
                 $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-                $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window %MDH_START_PATHS%"'
+                $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window {0}%MDH_START_PATHS%"' -f $gotoOption
                 $start.UseShellExecute = $false
                 $start.RedirectStandardOutput = $true
                 $start.Environment['MDH_START_CODE'] = $code.Source
                 # Environment expansion keeps literal percent signs from being reparsed by cmd.
-                $quotedPaths = foreach ($targetPath in $existingPaths) {
+                $quotedPaths = foreach ($targetPath in $targets) {
                     # Preserve a trailing backslash before each closing quote.
                     '"' + ($targetPath -replace '(\\+)$', '$1$1') + '"'
                 }
@@ -347,7 +353,9 @@ function Open-IfExist {
                 }
             }
             else {
-                $arguments = @('--reuse-window') + $existingPaths.ToArray()
+                $arguments = @('--reuse-window')
+                if ($LineNumber) { $arguments += '--goto' }
+                $arguments += $targets
                 & $code.Source @arguments | Out-Null
                 $exitCode = $LASTEXITCODE
             }

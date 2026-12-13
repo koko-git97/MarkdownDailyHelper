@@ -79,6 +79,43 @@ class SearchTests(unittest.TestCase):
                 self.assertEqual(search(self.path, query, after=DAY, before=DAY).hits, expected)
         self.assertFalse(search(self.path, "図書", before=date(2026, 11, 21)).hits)
 
+    def test_topic_locations_preserve_stale_snapshot_and_distinguish_equal_headings(self):
+        text = "# ✅ やったこと\n## Topic\nneedle other\n### Same\nneedle other\n### Same\nneedle other\n"
+        parsed = parse_daily(text.encode())
+        topic, = parsed.topics
+        daily_id = self.seed(DAY, text.encode(), state="STALE")
+        with open_database(self.path, read_only=False) as db, transaction(db, write=True):
+            db.execute("INSERT INTO topic VALUES (?, ?, ?, ?)",
+                       (daily_id, topic.span.start, topic.span.end, topic.heading.title))
+            for section in topic.sections:
+                db.execute("INSERT INTO section VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (daily_id, topic.span.start, section.span.start, section.span.end,
+                            section.heading.level, None, section.heading.title))
+
+        legacy, = search(self.path, "needle other", include_stale=True).hits
+        hit, = search(self.path, "needle other", include_stale=True, include_topic_locations=True).hits
+        self.assertEqual(hit.topic_start_line, 2)
+        self.assertIsNone(hit.start_line)
+        self.assertEqual((hit.status, hit.snapshot_hash), ("STALE", HASH))
+        self.assertEqual([(m.line, m.start, m.term) for m in hit.matches],
+                         [(m.line, m.start, m.term) for m in legacy.matches])
+        self.assertEqual(sorted((m.line, m.section_start, m.section_title, m.topic_direct) for m in hit.matches),
+                         [(3, None, None, True)] * 2
+                         + [(5, topic.sections[0].span.start, "Same", False)] * 2
+                         + [(7, topic.sections[1].span.start, "Same", False)] * 2)
+
+    def test_indexed_lines_are_complete_and_preserve_unicode_positions(self):
+        raw = "# ✅ やったこと\r\n## Topic\r\n  🎯 日本語 needle  \r\n  🎯 日本語 needle  \r\n最終 needle".encode()
+        self.seed(DAY, raw, state="STALE")
+        hit, = search(self.path, "日本語 needle", include_stale=True, include_topic_locations=True).hits
+        self.assertEqual([(row.line, row.text, row.source) for row in hit.lines],
+                         [(3, "  🎯 日本語 needle  ", "index"), (4, "  🎯 日本語 needle  ", "index")])
+        lines = {row.line: row.text for row in hit.lines}
+        for match in hit.matches:
+            if match.line in lines:
+                self.assertEqual(lines[match.line][match.column - 1:][:len(match.excerpt)], match.excerpt)
+        self.assertTrue(any(match.line == 5 and match.excerpt == "needle" for match in hit.matches))
+
     def test_spans_are_independent_and_preserve_multiline_code_and_literal_links(self):
         text = (
             "[← 2026-11-21](2026-11-21.md)\n\n[手書き](参考.md)\n\n"
@@ -307,13 +344,14 @@ class SearchTests(unittest.TestCase):
         with open_database(self.path, read_only=False) as writer:
             writer.execute("PRAGMA journal_mode=WAL").fetchone()
 
-            def commit_between_queries(*args):
+            def commit_between_queries(*args, **kwargs):
                 with transaction(writer, write=True):
                     writer.execute("UPDATE sync_file SET status='STALE'")
-                return original(*args)
+                return original(*args, **kwargs)
 
             with patch.object(search_module, "_matched_groups", side_effect=commit_between_queries):
-                result = search(self.path, "図書")
+                result = search(self.path, "図書", include_topic_locations=True)
+            self.assertTrue(result.hits[0].lines)
             self.assertEqual([hit.status for hit in result.hits], ["CURRENT"])
             self.assertEqual(result.excluded["STALE"], 0)
             self.assertFalse(search(self.path, "図書").hits)

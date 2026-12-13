@@ -928,7 +928,10 @@ function Update-MdhDailyFile {
     }
 
     if ($null -ne $SaveResultForStartup) {
-        $SaveResultForStartup.Value = [pscustomobject]@{ SaveState = $saveState }
+        $SaveResultForStartup.Value = [pscustomobject]@{
+            SaveState = $saveState
+            TargetDate = $TargetDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        }
     }
     else {
         $state = if ($saveState -eq 'Unchanged') { 'INFO' } else { 'OK' }

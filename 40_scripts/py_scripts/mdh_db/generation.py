@@ -15,7 +15,7 @@ import stat
 from time import sleep
 from uuid import uuid4
 
-from .aggregate import Concept
+from .aggregate import Concept, UNCATEGORIZED, normalize, split_type
 from .search import SearchResult, search
 from .storage import (DailyRootMismatch, DatabaseIntegrityError, SchemaVersionError, check_integrity,
                       create_database, open_database, root_identity_path, transaction)
@@ -147,11 +147,36 @@ def status_active(store: Path, root: Path | None = None) -> dict:
 
 
 
+def search_types_active(store: Path, root: Path) -> list[str]:
+    """Read Type labels from the active searchable snapshot."""
+    path = active_path(store)
+    expected = daily_root_identity(root)
+    with open_database(path) as db, transaction(db):
+        check_integrity(db)
+        row = db.execute("SELECT root_identity FROM metadata WHERE singleton = 1").fetchone()
+        if row is None:
+            raise DatabaseIntegrityError("Database metadata is missing")
+        if row[0] != expected:
+            raise DailyRootMismatch(root_identity_path(row[0]), root)
+        rows = db.execute("""
+            SELECT DISTINCT s.title FROM searchable AS s
+            JOIN sync_file AS f ON f.snapshot_id = s.daily_id
+            WHERE s.kind = 'topic' AND f.status IN ('CURRENT', 'STALE')
+            ORDER BY s.title
+        """)
+        labels = {}
+        for title, in rows:
+            label = split_type(title)[0] or UNCATEGORIZED
+            labels.setdefault(normalize(label), label)
+    return [labels[key] for key in sorted(labels)]
+
+
 def search_active(store: Path, query: str, *, include_stale: bool = False,
                   after: date | None = None, before: date | None = None,
                   root: Path | None = None, type_filter: str | None = None,
                   concept: Concept | None = None,
-                  related_concepts: tuple[Concept, ...] | None = None) -> SearchResult:
+                  related_concepts: tuple[Concept, ...] | None = None,
+                  include_topic_locations: bool = False) -> SearchResult:
     path = active_path(store)
     expected = None
     if root is not None:
@@ -161,7 +186,7 @@ def search_active(store: Path, query: str, *, include_stale: bool = False,
             raise ActiveDatabaseError(f"Cannot resolve configured Daily root: {root}") from error
     return search(path, query, include_stale=include_stale, after=after, before=before,
                   expected_root_identity=expected, type_filter=type_filter, concept=concept,
-                  related_concepts=related_concepts)
+                  related_concepts=related_concepts, include_topic_locations=include_topic_locations)
 
 
 def sync_active(store: Path, root: Path, *, confirm_deletions: Iterable[str] = ()) -> SyncResult:

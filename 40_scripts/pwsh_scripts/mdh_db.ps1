@@ -687,7 +687,7 @@ function Get-MdhSearchRequestError {
 }
 
 function Invoke-MdhExtendedSearch {
-    param($Options, [string[]]$Arguments, [string]$DisplayRoot, [int]$DisplayLimit)
+    param($Options, [string[]]$Arguments, [string]$DisplayRoot, [int]$DisplayLimit, $Context)
 
     $scope = $Options.Scope
     $query = [string]$Options.Query
@@ -705,7 +705,7 @@ function Invoke-MdhExtendedSearch {
     else {
         $configError = $null
         try {
-            $Context = Get-MdhConfigContext
+            if (-not $Context) { $Context = Get-MdhConfigContext }
         }
         catch {
             $configError = $_.Exception.Message
@@ -892,19 +892,28 @@ function mdsearch {
         [switch]$Related
     )
 
-    $location = Get-Location
-    $displayRoot = if ($location.Provider.Name -eq 'FileSystem') { $location.ProviderPath }
-    $displayLimit = if ($PSBoundParameters.ContainsKey('Limit')) { $Limit } else { 20 }
     $options = @{} + $PSBoundParameters
     $options.FullPath = $FullPath
     $options.Scope = switch ($Scope) { 'All' { 'All' } 'QuickNotes' { 'QuickNotes' } default { 'Daily' } }
+    Invoke-MdhSearch -Options $options
+}
+
+function Invoke-MdhSearch {
+    param([hashtable]$Options, $Context)
+
+    $location = Get-Location
+    $displayRoot = if ($location.Provider.Name -eq 'FileSystem') { $location.ProviderPath }
+    $displayLimit = if ($Options.ContainsKey('Limit')) { $Options.Limit } else { 20 }
+    $query = [string]$Options.Query
+    $raw = [bool]$Options.Raw
+    $fullPath = [bool]$Options.FullPath
     $arguments = @("--query=$Query")
-    if ($PSBoundParameters.ContainsKey('Type')) { $arguments += "--type=$Type" }
-    if ($PSBoundParameters.ContainsKey('From')) { $arguments += "--from=$From" }
-    if ($PSBoundParameters.ContainsKey('To')) { $arguments += "--to=$To" }
-    if ($IncludeStale) { $arguments += '--include-stale' }
-    if ($Scope -ne 'Daily') {
-        Invoke-MdhExtendedSearch -Options $options -Arguments $arguments -DisplayRoot $displayRoot -DisplayLimit $displayLimit
+    if ($Options.ContainsKey('Type')) { $arguments += "--type=$($Options.Type)" }
+    if ($Options.ContainsKey('From')) { $arguments += "--from=$($Options.From)" }
+    if ($Options.ContainsKey('To')) { $arguments += "--to=$($Options.To)" }
+    if ($Options.IncludeStale) { $arguments += '--include-stale' }
+    if ($Options.Scope -ne 'Daily') {
+        Invoke-MdhExtendedSearch -Options $options -Arguments $arguments -DisplayRoot $displayRoot -DisplayLimit $displayLimit -Context $Context
         return
     }
     $requestError = Get-MdhSearchRequestError $options
@@ -913,7 +922,7 @@ function mdsearch {
     }
     else {
         try {
-            $Context = Get-MdhConfigContext
+            if (-not $Context) { $Context = Get-MdhConfigContext }
             $response = Invoke-MdhDbCommand -Context $Context -Operation 'search' -Arguments (
                 $arguments + @(Get-MdhSearchConceptArguments $options $Context))
         }
@@ -930,12 +939,12 @@ function mdsearch {
                 Write-MdhRelatedSearchList -Related $response.result.related -Context $Context -FullPath:$FullPath -DisplayRoot $displayRoot
             }
         }
-        elseif ($PSBoundParameters.ContainsKey('Limit')) {
-            $window = Get-MdhSearchWindow -DailyResult $response.result -Limit $Limit -Raw
+        elseif ($Options.ContainsKey('Limit')) {
+            $window = Get-MdhSearchWindow -DailyResult $response.result -Limit $Options.Limit -Raw
             $response | Add-Member -NotePropertyName search_window -NotePropertyValue $window
         }
     }
-    if ($DebugInfo) {
+    if ($Options.DebugInfo) {
         Write-MdhSearchDebug $response
     }
     if (-not $Raw -and $response.exit_code -ge 2) {

@@ -4,10 +4,6 @@
 
 MDH は PowerShell から Markdown の日報とtodoを作成・更新して開くツールです。`md-db` と `mdsearch` で日報を索引化・検索できます。Markdownが唯一の正本であり、SQLite DBはMarkdownから再生成できる派生データです。
 
-## RCの確認範囲
-
-`v3.0.0-rc.3` はPre-releaseです。試用は利用者データのバックアップを取り、別フォルダーのコピーから始めてください。今回のRCではPowerShell 7.1実機、UNC、Windowsシンボリックリンク、物理別ボリューム、Teams等のアプリ固有の貼り付け品質と詳細性能の追加検証は行っていません。
-
 ## 初期設定
 
 ### インストーラーで登録する
@@ -26,7 +22,6 @@ MDH本体を配置し、PowerShell 7.1以上でそのルートに移動します
 ```powershell
 mdversion
 mdhelp
-Get-Command daily, todo, mdstart, md-db, mdsearch, mdrun, mdcopy
 ```
 
 一部適用の場合は表示された原因を解消し、同じ入口を再実行します。[プロファイルの復旧手順](05_troubleshooting.md#インストーラーが停止したとき)も参照してください。
@@ -52,7 +47,7 @@ mdhelp
 
 ### 既存環境を更新する
 
-既存のMDH本体、利用者データ、PowerShellプロファイルをバックアップします。先に隔離コピーで導入・動作を確認してから、既存環境への適用を判断してください。公開アーカイブは別フォルダーに展開します。既存の本体パスを維持し、新版の製品スクリプト、`50_settings/CliPalette.json`、`install.ps1`、`VERSION`、ドキュメントを更新します。`50_settings/config.json`、日報、TODO、QuickNotesと既存の集約出力は保持してください。設定テンプレートや日報・ルーティンのテンプレートを利用者が変更している場合は、内容を比較して必要な変更を取り込んでください。
+既存のMDH本体、利用者データ、PowerShellプロファイルをバックアップします。公開アーカイブは別フォルダーに展開します。既存の本体パスを維持し、新版の製品スクリプト、`50_settings/CliPalette.json`、`install.ps1`、`VERSION`、ドキュメントを更新します。`50_settings/config.json`、日報、TODO、QuickNotesと既存の集約出力は保持してください。設定テンプレートや日報・ルーティンのテンプレートを利用者が変更している場合は、内容を比較して必要な変更を取り込んでください。
 
 既存の本体ルートで `.\install.ps1 -WhatIf` を実行し、設定とプロファイルの扱いを確認します。続けて `.\install.ps1` を実行し、新しいPowerShellセッションで `mdversion` を確認します。同じ本体パスとDB保存先を維持した場合、既存の索引状態は `md-db -Status` で確認できます。索引が利用できない場合は、Markdownを保持したまま `md-db -Rebuild` で再生成できます。
 
@@ -66,3 +61,9 @@ DB機能のランタイム条件は Windows、Python 3.10以上、SQLite 3.35以
 ```
 
 探索順は `db.python` で指定した実行ファイル、リポジトリの `.venv\Scripts\python.exe`、PATH上の `python.exe` です。venvは任意です。明示指定が不正な場合はエラーを返します。MDH操作時の自動インストールはありません。
+
+## GUIを起動する
+
+MDHを読み込んだWindowsのPowerShell 7.1以上で `mdgui` を実行します。WPFを利用できるデスクトップセッションが必要です。GUIを使う前に通常の導入手順で設定と保存先を準備してください。GUIの起動や表示切り替えでは設定や日報を更新しません。
+
+プロファイルにMDHを登録済みなら、Windowsで手動作成するショートカットのリンク先を `pwsh.exe -Command "mdgui"` に設定できます。起動後はPowerShellを閉じてもGUIを使用できます。日常操作GUIの使い方は[コマンド一覧](04_commands.md#mdgui)を参照してください。
