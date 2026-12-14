@@ -1,6 +1,6 @@
 # 40_scripts/pwsh_scripts/mdh.ps1
 
-param([switch]$RequireExisting)
+param([switch]$RequireExisting, [ref]$DisplayContext)
 
 # リポジトリルートを取得
 $MDHRoot = [System.IO.Path]::GetFullPath(
@@ -39,13 +39,15 @@ if (-not $configExisted) {
 
 # 初期化実行
 try {
+    $displayArgs = @{}
+    if ($DisplayContext) { $displayArgs.DisplayContext = $DisplayContext }
     Initialize-MDH -MDHRoot $MDHRoot -MDHConfig $MDHConfig -RequireExisting:$RequireExisting `
-        -AllowInvalidConfiguration:$configExisted -ErrorAction Stop
+        @displayArgs -AllowInvalidConfiguration:$configExisted -ErrorAction Stop
 }
 catch { throw }
 
 # 起動時だけ使うパス変数を残さない
-Remove-Variable MDHConfig, MDHConfigTemplate, configExisted
+Remove-Variable MDHConfig, MDHConfigTemplate, configExisted, displayArgs
 
 # 日報機能を読み込む
 . (Join-Path $PSScriptRoot "mdh_daily.ps1")

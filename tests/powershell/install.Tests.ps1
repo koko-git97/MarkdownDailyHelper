@@ -249,12 +249,12 @@ Describe 'MDH installer' {
 function Invoke-MdhDbProcess {
     param($Python, $Operation, $Timeout, $Module)
     [pscustomobject]@{ exit_code = 3; diagnostics = @([pscustomobject]@{
-        message = 'markdown-it-py==3.0.0 is required'
+        message = 'markdown-it-py==4.3.0 is required'
     }) }
 }
 '@ | Add-Content -LiteralPath $dbScript
         $warnings = & $installer 3>&1
-        ($warnings -join ' ') | Should Match 'markdown-it-py==3.0.0'
+        ($warnings -join ' ') | Should Match 'markdown-it-py==4.3.0'
         Test-Path -LiteralPath $profileFile | Should Be $true
     }
 }

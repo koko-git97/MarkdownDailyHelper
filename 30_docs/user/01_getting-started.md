@@ -53,7 +53,7 @@ mdhelp
 
 ## Python環境を用意する
 
-DB機能のランタイム条件は Windows、Python 3.10以上、SQLite 3.35以上です。実機検証は Python 3.13 / PowerShell 7.6.10 で行っています。選択するPythonに、[製品用 requirements.txt](../../40_scripts/py_scripts/mdh_db/requirements.txt) の `markdown-it-py==3.0.0` と `mdurl==0.1.2` を導入します。既存環境への導入可否は環境の運用ルールに従ってください。
+DB機能のランタイム条件は Windows、Python 3.10以上、SQLite 3.35以上です。実機検証は Python 3.13 / PowerShell 7.6.10 で行っています。選択するPythonに、[製品用 requirements.txt](../../40_scripts/py_scripts/mdh_db/requirements.txt) の `markdown-it-py==4.3.0` と `mdurl==0.1.2` を導入します。更新時にも以下のコマンドを実行してください。旧版とPython環境を共有すると旧版の依存チェックに失敗します。旧版を残す場合は別の仮想環境を使い、設定の `db.python` にその版専用のPythonを指定してください。
 
 ```powershell
 # 準備した Python の絶対パスに置き換えて実行
@@ -67,3 +67,18 @@ DB機能のランタイム条件は Windows、Python 3.10以上、SQLite 3.35以
 MDHを読み込んだWindowsのPowerShell 7.1以上で `mdgui` を実行します。WPFを利用できるデスクトップセッションが必要です。GUIを使う前に通常の導入手順で設定と保存先を準備してください。GUIの起動や表示切り替えでは設定や日報を更新しません。
 
 プロファイルにMDHを登録済みなら、Windowsで手動作成するショートカットのリンク先を `pwsh.exe -Command "mdgui"` に設定できます。起動後はPowerShellを閉じてもGUIを使用できます。日常操作GUIの使い方は[コマンド一覧](04_commands.md#mdgui)を参照してください。
+
+## 最初の検索
+
+導入後に新しい PowerShell 7 を開き、日報の「やったこと」に見出しと本文を保存します。例えば見出しを「図書一覧のCSV確認」、本文を「貸出タグの表記を確認した。」とします。既存の日報を使う場合は、検索語をその本文に含まれる語に置き換えてください。
+
+```powershell
+mdversion
+md-db -Rebuild
+mdsearch '貸出タグ' -Scope Daily
+mdgui
+```
+
+初回の索引構築が成功したら、検索結果の日付と見出しを確認します。GUI では Search で同じ語を検索できます。以後の変更は `md-db -Sync` で同期できます。
+
+QuickLinks の起動先は Windows が処理し、ネットワークに接続する場合があります。外部から受け取った設定は起動先を確認してから使ってください。Markdown Copy の失敗時にクリップボードの内容が失われる場合があります。元の文書を保存し、必要に応じてコピーし直してください。

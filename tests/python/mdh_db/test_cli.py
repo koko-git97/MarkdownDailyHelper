@@ -177,7 +177,7 @@ class CliTests(unittest.TestCase):
         result = self.command("environment", no_dependencies=True, expected=3)
         self.assertIn("markdown-it-py", result["diagnostics"][0]["message"])
         environment = self.command("environment")["result"]
-        self.assertEqual(environment["dependencies"]["markdown-it-py"], "3.0.0")
+        self.assertEqual(environment["dependencies"]["markdown-it-py"], "4.3.0")
 
     def test_lock_and_rebuild_failure_leave_previous_generation_searchable(self):
         self.write(22)

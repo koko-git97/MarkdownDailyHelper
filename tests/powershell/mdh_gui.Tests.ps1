@@ -80,6 +80,7 @@ Describe 'MDH GUI worker' {
         $before = @(Get-FileHash -LiteralPath $config,$note | ForEach-Object Hash)
         $result = Invoke-TestGuiWorker search @{ scope = 'QuickNotes'; query = 'needle' }
         $result.status | Should Be 'success'
+        $result.data.rootIds.quicknotes | Should Be (Get-MdhGuiRootIdentity (Join-Path $root '00_QuickNotes'))
         $result.data.response.sources.quicknotes.result.hits[0].lines[0].text | Should Be '文字 needle 本文'
         $after = @(Get-FileHash -LiteralPath $config,$note | ForEach-Object Hash)
         ($after -join '|') | Should Be ($before -join '|')
@@ -106,12 +107,15 @@ Describe 'MDH GUI worker' {
         $before = (Get-FileHash -LiteralPath $protected).Hash -join ','
         $choices = Invoke-TestGuiWorker searchOptions
         $choices.status | Should Be 'success'
+        $choices.configHash | Should Be (Get-FileHash -LiteralPath $config).Hash
+        $choices.dbStamp | Should Match 'db-'
         $choices.data.types.Count | Should Be 3
         ($choices.data.types -contains '計測＆検証') | Should Be $true
         ($choices.data.types -contains '未分類') | Should Be $true
         $picked = @($choices.data.types | Where-Object { $_ -eq 'dev' -or $_ -eq 'Ｄｅｖ' })[0]
         $typed = Invoke-TestGuiWorker search @{ scope='Daily'; query='probe'; type='DEV' }
         $selected = Invoke-TestGuiWorker search @{ scope='Daily'; query='probe'; type=$picked }
+        $selected.data.rootIds.daily | Should Be (Get-MdhGuiRootIdentity (Join-Path $root '01_Daily'))
         $selected.data.response.result.hits.Count | Should Be 2
         ($typed.data.response.result.hits.title -join '|') | Should Be ($selected.data.response.result.hits.title -join '|')
         ((Get-FileHash -LiteralPath $protected).Hash -join ',') | Should Be $before
@@ -145,7 +149,7 @@ Describe 'MDH GUI worker' {
         try {
             $env:PATH = $root + [IO.Path]::PathSeparator + $originalPath
             $env:MDH_TEST_GUI_OPEN_LOG = $log
-            $options = @{ source = 'quicknotes'; path = [IO.Path]::GetFileName($note); hash = $hash; line = 2; searchRoot = (Join-Path $root '00_QuickNotes') }
+            $options = @{ source = 'quicknotes'; path = [IO.Path]::GetFileName($note); hash = $hash; line = 2; searchRoot = (Join-Path $root '00_QuickNotes'); rootId = Get-MdhGuiRootIdentity (Join-Path $root '00_QuickNotes') }
             (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'success'
             [IO.File]::AppendAllText($note, 'changed')
             (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'warning'
@@ -154,11 +158,93 @@ Describe 'MDH GUI worker' {
             $calls[0] | Should Match '--goto .+Example %literal% & test\.md:2'
             $calls[1] | Should Not Match '--goto'
             $calls[1] | Should Match 'Example %literal% & test\.md"'
+            $daily = Join-Path $root '01_Daily'
+            $month = Join-Path $daily '2026/2026-12'
+            $null = [IO.Directory]::CreateDirectory($month)
+            $day = Join-Path $month '2026-12-14.md'
+            [IO.File]::WriteAllText($day, "one`ntwo`n")
+            $options = @{ source='daily'; searchRoot=$daily; rootId=Get-MdhGuiRootIdentity $daily
+                path='2026/2026-12/2026-12-14.md'; hash=$hash; line=2 }
+            (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'success'
+            [IO.File]::AppendAllText($day, 'changed')
+            (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'warning'
+            $calls = @(Get-Content -LiteralPath $log)
+            $calls.Count | Should Be 4
+            $calls[2] | Should Match '--goto .+2026-12-14\.md:2'
+            $calls[3] | Should Not Match '--goto'
         }
         finally {
             $env:PATH = $originalPath
             $env:MDH_TEST_GUI_OPEN_LOG = $originalLog
         }
+    }
+
+    It 'checks both sources under a local ancestor junction and refuses stale or unsafe originals' {
+        $parent = Join-Path $root 'physical'
+        $aliasPath = Join-Path $root 'alias'
+        $null = [IO.Directory]::CreateDirectory($parent)
+        $null = New-Item -ItemType Junction -Path $aliasPath -Target $parent
+        # Replace only the external editor handoff in the isolated worker.
+        Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh.ps1') -Value @"
+function Open-IfExist(`$Path, [switch]`$RequireCode, `$LineNumber) {
+    [IO.File]::AppendAllText((Join-Path `$MDHRoot 'calls.txt'), "`$LineNumber|`$Path" + [Environment]::NewLine)
+}
+"@
+        $log = Join-Path $root 'calls.txt'
+        try {
+            foreach ($source in 'daily','quicknotes') {
+                $real = Join-Path $parent $source
+                $logical = Join-Path $aliasPath $source
+                $null = [IO.Directory]::CreateDirectory($real)
+                $file = Join-Path $real 'sample.md'
+                [IO.File]::WriteAllText($file, 'synthetic')
+                $fixture.paths[$source] = $logical
+                $fixture | ConvertTo-Json | Set-Content -LiteralPath $config
+                $options = @{ source=$source; searchRoot=$logical; rootId=Get-MdhGuiRootIdentity $logical
+                    path='sample.md'; hash=(Get-FileHash $file).Hash.ToLowerInvariant(); line=1 }
+                $ok = Invoke-TestGuiWorker openSearchResult $options
+                if ($ok.status -ne 'success') { throw $ok.detail }
+                [IO.File]::AppendAllText($file, ' updated')
+                (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'warning'
+                $locked = [IO.File]::Open($file,'Open','Read','None')
+                try { (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'failure' }
+                finally { $locked.Dispose() }
+                $child = Join-Path $real 'escape'
+                $null = New-Item -ItemType Junction -Path $child -Target $parent
+                try {
+                    $bad = $options.Clone()
+                    $bad.path = "escape/$source/sample.md"
+                    (Invoke-TestGuiWorker openSearchResult $bad).detail | Should Match 'リンク'
+                    { Get-MdhGuiRootIdentity $child } | Should Throw '保存先自体'
+                }
+                finally { [IO.Directory]::Delete($child) }
+                [IO.Directory]::Move($real, "$real-old")
+                $null = [IO.Directory]::CreateDirectory($real)
+                [IO.File]::WriteAllText($file, 'synthetic')
+                (Invoke-TestGuiWorker openSearchResult $options).detail | Should Match '再検索'
+                $options.rootId = 'unavailable'
+                (Invoke-TestGuiWorker openSearchResult $options).status | Should Be 'failure'
+            }
+            $calls = @(Get-Content -LiteralPath $log)
+            $calls.Count | Should Be 4
+            $calls[0] | Should Be "1|$aliasPath\daily\sample.md"
+            $calls[1] | Should Be "0|$aliasPath\daily\sample.md"
+            $calls[2] | Should Be "1|$aliasPath\quicknotes\sample.md"
+            $calls[3] | Should Be "0|$aliasPath\quicknotes\sample.md"
+        }
+        finally { [IO.Directory]::Delete($aliasPath) }
+    }
+
+    It 'rejects an unknown ancestor tag even when the link resolves locally' {
+        $aliasPath = Join-Path $root 'unknown'
+        $null = New-Item -ItemType Junction -Path $aliasPath -Target (Join-Path $root '01_Daily')
+        try {
+            $child = Join-Path $aliasPath 'month'
+            $null = [IO.Directory]::CreateDirectory($child)
+            Mock Get-Item { [pscustomobject]@{ LinkType = 'Unknown'; LinkTarget = $root } } -ParameterFilter { $LiteralPath -eq $aliasPath }
+            { Get-MdhGuiRootIdentity $child } | Should Throw '未対応'
+        }
+        finally { [IO.Directory]::Delete($aliasPath) }
     }
 
     It 'rejects an identical file under a changed search root for Daily and QuickNotes' {
@@ -201,7 +287,7 @@ Describe 'MDH GUI worker' {
             SearchNotice = [Windows.Controls.TextBlock]::new()
         }
         $response = @{ exit_code = [long]0; diagnostics = @(); result = @{ hits = @(@{}) } }
-        $result = @{ status = 'success'; data = @{ response = $response; conditions = @{ scope='Daily'; query='old' }; roots = @{} } }
+        $result = @{ status = 'success'; data = @{ response = $response; conditions = @{ scope='Daily'; query='old' }; roots = @{}; rootIds = @{} } }
         Set-MdhGuiSearchResult $result
         $old = $ui.SearchResults.Content
         Set-MdhGuiSearchResult @{ status='failure'; detail='failure' }
@@ -284,6 +370,59 @@ $warning = mdgui 3>&1
         (Invoke-TestGuiWorker daily).summary | Should Match '変更なし'
         (Get-FileHash -LiteralPath $daily[0].FullName).Hash | Should Be $hash
         (@(Get-FileHash -LiteralPath $config, $note).Hash -join ' ') | Should Be $protected
+    }
+
+    It 'reuses successful monthly lists and links until Config changes' {
+        $syntax = [Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'gui/GuiMain.ps1'), [ref]$null, [ref]$null)
+        foreach ($name in 'Save-MdhGuiDisplayResult','Sync-MdhGuiDisplayCache','Request-MdhGuiLists') {
+            $fn = $syntax.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $false)
+            . ([scriptblock]::Create($fn.Extent.Text))
+        }
+        function Get-MdhGuiDateText($Date) { '2026-11-01' }
+        function Invoke-MdhGuiOperation($Operation) { $script:requested = $Operation }
+        function Set-MdhGuiListResult($Result) { $script:shown = $Result.data }
+        $script:displayCache = @{}
+        $script:displayConfigPath = $config
+        $script:busy = $script:filesStale = $script:linksStale = $false
+        $script:requested = $script:displayedMonth = $null
+        $ui = @{ MonthCalendar = @{ DisplayDate = [datetime]'2026-11-01' } }
+        $hash = (Get-FileHash -LiteralPath $config).Hash
+        Save-MdhGuiDisplayResult @{ operation='lists'; status='success'; configHash=$hash; data=@{
+            files=@{ operation='files'; status='success'; data=@{ month='2026-11'; dates=@('2026-11-02'); notes=@('a.md') } }
+            links=@{ operation='links'; status='success'; data=@() }
+        } }
+        $script:pendingFiles = $script:pendingLinks = $true
+        Request-MdhGuiLists
+        $script:shown.dates[0] | Should Be '2026-11-02'
+        $script:shown.notes[0] | Should Be 'a.md'
+        ($null -eq $script:requested) | Should Be $true
+        $fixture.paths.daily = 'Other'
+        $fixture | ConvertTo-Json | Set-Content -LiteralPath $config
+        $script:pendingFiles = $script:pendingLinks = $true
+        Request-MdhGuiLists
+        $script:requested | Should Be lists
+        $script:displayCache.Count | Should Be 0
+        Save-MdhGuiDisplayResult @{ operation='files'; status='failure'; configHash=$hash }
+        $script:displayCache.Count | Should Be 0
+    }
+
+    It 'detects same-generation changes, rebuild and invalid pointers for search options' {
+        $name = 'db-' + ('a' * 32) + '.sqlite'
+        $pointer = Join-Path $root 'active'
+        $file = Join-Path $root $name
+        [IO.File]::WriteAllText($pointer, "$name`n")
+        [IO.File]::WriteAllText($file, 'old')
+        $before = Get-MdhGuiDbStamp $root
+        $before | Should Match 'db-'
+        [IO.File]::SetLastWriteTimeUtc($file, [datetime]::UtcNow.AddMinutes(-1))
+        $after = Get-MdhGuiDbStamp $root
+        ($after -ne $before) | Should Be $true
+        $next = 'db-' + ('b' * 32) + '.sqlite'
+        Copy-Item -LiteralPath $file -Destination (Join-Path $root $next)
+        [IO.File]::WriteAllText($pointer, "$next`n")
+        (Get-MdhGuiDbStamp $root) | Should Match 'db-b'
+        [IO.File]::WriteAllText($pointer, '../other')
+        ($null -eq (Get-MdhGuiDbStamp $root)) | Should Be $true
     }
 
     It 'lists one month and direct Markdown notes without creating missing files' {
@@ -656,6 +795,74 @@ Start-Sleep -Milliseconds 200
         Set-MdhGuiListResult @{ operation = 'links'; status = 'success'; summary = '取得成功'; detail = ''; data = @() }
         $script:linksStale | Should Be $false
         $script:ui.LinksMessage.Text | Should Match '登録リンクはありません'
+    }
+    It 'docks to either edge, restores Full and keeps Compact link groups and registration numbers' {
+        Add-Type -AssemblyName PresentationFramework
+        $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$scripts/gui/MainWindow.xaml"))
+        $window.Opacity = 0
+        $window.ShowInTaskbar = $false
+        $window.WindowStartupLocation = 'Manual'
+        $ui = @{}
+        foreach ($n in 'HomeFilePanel','HomeLinkPanel','Compact','CompactSearch','CompactFiles','CompactKnowledge','HomeHeading','Sidebar','LinkButtons','LinksMessage') {
+            $ui[$n]=$window.FindName($n)
+        }
+        $ast = [Management.Automation.Language.Parser]::ParseFile("$scripts/gui/GuiMain.ps1",[ref]$null,[ref]$null)
+        foreach ($fn in $ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) {
+            . ([scriptblock]::Create($fn.Extent.Text))
+        }
+        $script:linkExpansion = @{}
+        $script:linksStale = $false
+        $window.Left=30; $window.Top=44; $window.Width=650; $window.Height=510
+        try {
+            $window.Show()
+            $work = Get-MdhGuiWorkArea
+            ($work.bounds.Width -gt 0) | Should Be $true
+            function Get-MdhGuiWorkArea { @{bounds=[Windows.Rect]::new(0,20,1200,800)} }
+            $result = @{operation='links';status='success';data=@(
+                @{Name='a';Category='Group';Target='a.md'},@{Name='b';Category='Group';Target='b.md'},
+                @{Name='c';Category='Other';Target='c.md';Issue='invalid'})}
+            Set-MdhGuiListResult $result
+            $ui.Compact.IsChecked=$true
+            Set-MdhGuiMode
+            $window.Left | Should Be 0
+            [Windows.Controls.Grid]::GetRow($ui.HomeFilePanel) | Should Be 1
+            [Windows.Controls.Grid]::GetRow($ui.HomeLinkPanel) | Should Be 0
+            $ui.LinkButtons.Children.Count | Should Be 2
+            $ui.LinkButtons.Children[0].Content.Children[1].Tag.index | Should Be 1
+            $ui.LinkButtons.Children[1].Content.Children[0].IsEnabled | Should Be $false
+            $ui.LinkButtons.Children[0].IsExpanded | Should Be $false
+            $ui.LinkButtons.Children[1].IsExpanded | Should Be $false
+            $window.SizeToContent | Should Be 'Height'
+            $window.MaxHeight | Should Be 800
+            $window.UpdateLayout()
+            $short = $window.ActualHeight
+            $ui.LinkButtons.Children[0].IsExpanded=$true
+            $window.UpdateLayout()
+            ($window.ActualHeight -gt $short) | Should Be $true
+            $ui.LinkButtons.Children[0].Content.MinHeight = 1100
+            $window.UpdateLayout()
+            ($window.ActualHeight -le 800) | Should Be $true
+            $ui.Compact.IsChecked=$false
+            Set-MdhGuiMode
+            $window.Width | Should Be 650
+            $window.Height | Should Be 510
+            $window.Left | Should Be 30
+            $window.Top | Should Be 44
+            $window.Left=500
+            $ui.Compact.IsChecked=$true
+            Set-MdhGuiMode
+            $window.Left | Should Be 780
+            $ui.LinkButtons.Children[0].IsExpanded | Should Be $true
+            $ui.Compact.IsChecked=$false
+            Set-MdhGuiMode
+            $window.SizeToContent | Should Be 'Manual'
+            $window.WindowState='Maximized'
+            $ui.Compact.IsChecked=$true
+            Set-MdhGuiMode
+            $ui.Compact.IsChecked=$false
+            Set-MdhGuiMode
+            $window.WindowState | Should Be 'Maximized'
+        } finally { $window.Close() }
     }
     It 'opens only a listed Daily and guards busy or stale requests' {
         $syntax = [Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'gui/GuiMain.ps1'), [ref]$null, [ref]$null)

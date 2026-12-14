@@ -4,12 +4,17 @@
 MDHは、Windows向けのMarkdownベースの日報・TODO・知識管理ツールです。
 日々の記録を残すだけでなく、蓄積した情報を検索し、必要な形に再構成して活用することを目指しています。
 
-## v2.3.0の主な変更
+## v4.0.0-alpha.2 の変更点
 
-- 親と子孫がすべて完了した階層TODOを、補足ごと日報に記録できます。
-- Classic Outlookの予定を、設定で有効にすると日報へ反映できます。
-- `mdopen` で手入力のQuickLinksを確認・起動できます。
-- `mdstart -Profile` で起動処理の時間を確認できます。
+Windows向けの試用版です。安定版は v3.0.0 です。更新前に日報・設定・集約出力をバックアップしてください。
+
+- Knowledge で Category・Concept・Keywords を管理し、個別・Category・全件・月次・週次の集約を実行できます。
+- Search は Category ごとに Concept を表示します。手入力と未指定検索も使えます。原文表示では固定NTFS上の検証済み上位ジャンクションに対応しました。オンラインストレージでの動作は未確認です。
+- Compact は近い画面端へ移動し、基本操作の下で QuickLinks を開閉できます。Full に戻すと元の配置を復元します。
+- 取得済みの表示データをセッション内で再利用します。初回取得には時間がかかる場合があります。
+- Markdown解析の長時間化対策として markdown-it-py を 4.3.0 に更新しました。更新時も専用Pythonで requirements.txt を再適用してください。処理中はGUIを閉じられません。
+
+[導入・更新と最初の検索](30_docs/user/01_getting-started.md#最初の検索)
 
 ## なぜMDHを作ったのか
 学生時代、私はUbuntu × tmux × Emacsという環境で、ExcelやWordに極力頼らず研究活動を行っていました。いわゆるEmacs信者です、、、

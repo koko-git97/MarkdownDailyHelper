@@ -72,8 +72,12 @@ function Get-MdhGuiSearchRoots($Context) {
 try {
     $schema = @{
         mdcopy = @()
+        knowledge = @()
+        saveKnowledge = @('configHash','edit')
+        aggregate = @('kind','name','period','configHash')
+        openAggregate = @('kind','name','period','configHash')
         searchOptions = @()
-        search = @('query','scope','from','to','type','concept','includeStale','related'); openSearchResult = @('source','path','hash','line','searchRoot')
+        search = @('query','scope','from','to','type','concept','includeStale','related'); openSearchResult = @('source','path','hash','line','searchRoot','rootId')
         config = @(); daily = @('date','previous'); start = @('noOpen','skipDb'); todo = @()
         files = @('date'); lists = @('date'); links = @(); updateLinks = @(); openDaily = @('date'); openPrevious = @()
         openNote = @('name'); openTodo = @(); editLinks = @(); launchLink = @('index','name','target')
@@ -99,6 +103,11 @@ try {
     if ($VerboseMode) { [Console]::Error.WriteLine("VERBOSE 操作開始: $Operation") }
     if ($Operation -eq 'mdcopy') {
         . (Join-Path $PSScriptRoot '../pwsh_scripts/mdh_clipboard.ps1')
+    } elseif ($Operation -in 'files','links','lists','searchOptions') {
+        # Only display operations share the validated initialization snapshot.
+        $context = $null
+        . (Join-Path $PSScriptRoot '../pwsh_scripts/mdh.ps1') -RequireExisting -DisplayContext ([ref]$context)
+        $result.configHash = $context.ConfigHash
     } else {
         . (Join-Path $PSScriptRoot '../pwsh_scripts/mdh.ps1') -RequireExisting
         if ($Operation -ne 'start') { $context = Get-MdhConfigContext }
@@ -122,7 +131,77 @@ try {
                 default { exit 1 }
             }
         }
+        { $_ -cin 'knowledge','aggregate','openAggregate','saveKnowledge' } {
+            . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
+            if ($Operation -eq 'knowledge') { $inputData.kind = 'catalog' }
+            elseif ($inputData.configHash -cne $context.ConfigHash) {
+                throw '設定が変更されています。Knowledgeを再読み込みしてください。'
+            }
+            if ($Operation -eq 'saveKnowledge') {
+                if (-not $inputData.edit) { throw '編集内容がありません。' }
+                $inputData.kind = 'save'
+            }
+            $command = 'run'
+            $arguments = @()
+            switch ($inputData.kind) {
+                save { if ($Operation -ne 'saveKnowledge') { throw '不正な操作です。' } }
+                catalog { if ($Operation -ne 'knowledge') { throw '不正な操作です。' } }
+                all {}
+                category {
+                    if (-not $inputData.name) { throw 'Categoryを指定してください。' }
+                    $arguments = @("--category=$($inputData.name)")
+                }
+                concept {
+                    if (-not $inputData.name) { throw 'Conceptを指定してください。' }
+                    $command = 'reverse'
+                    $arguments = @("--concept=$($inputData.name)")
+                }
+                { $_ -cin 'monthly','weekly' } {
+                    if (-not $inputData.period) { throw '期間を指定してください。' }
+                    $command = $inputData.kind
+                    $arguments = @("--period=$($inputData.period)")
+                }
+                default { throw '集約の種類が不正です。' }
+            }
+            if ($Operation -ne 'aggregate') {
+                $command = 'knowledge'
+                $arguments = @("--request=$(ConvertTo-Json $inputData -Compress)")
+            }
+            $response = Invoke-MdhAggregate -Operation $command -Arguments $arguments -WorkingDirectory $context.Root -Raw -Context $context
+            if (-not $response) { throw '集約結果を確認できません。' }
+            $report = $response.result
+            $result.detail = $response.diagnostics.message -join [Environment]::NewLine
+            if ($Operation -eq 'aggregate') {
+                $result.status = switch ($response.exit_code) { 0 {'success'} 1 {'partial'} default {'failure'} }
+                $notice = Format-MdhGuiAggregateWarnings $report.warnings
+                $lines = @(foreach ($item in $report.concepts) {
+                    $state = if (-not $item.topics) { '該当なし' } elseif ($item.changed) { '更新' } else { '変更なし' }
+                    "$($item.name) | $($item.topics) Topic | $state"
+                })
+                $label = if ($report.period) { "$($report.period.key) | $($report.topic_count) Topic" }
+                    else { "$($lines.Count) Concept" }
+                $result.summary = "集約 | $label | $($notice.summary)"
+                $result.detail = (@($result.detail) + $lines + $notice.details -join [Environment]::NewLine).Trim()
+                $result.data = $report
+            }
+            elseif ($response.exit_code) { throw $result.detail }
+            elseif ($Operation -in 'knowledge','saveKnowledge') {
+                $result.data = @{ groups=$report.groups; configHash=$context.ConfigHash }
+                if ($Operation -eq 'saveKnowledge') {
+                    $result.data.configHash = $report.hash
+                    $result.summary = if ($report.changed) { '設定を保存しました。必要に応じて再集約してください。' } else { '設定に変更はありません。' }
+                }
+            }
+            else {
+                if (-not $report.path) { throw '生成済みファイルを確認できません。' }
+                Open-IfExist -Path $report.path -RequireCode
+                $result.summary = '生成済みファイルを開きました。'
+            }
+        }
         searchOptions {
+            . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
+            $result.store = (Get-MdhDbSettings $context).Store
+            $result.dbStamp = Get-MdhGuiDbStamp $result.store
             $response = Invoke-MdhDbCommand -Operation 'search-options' -Context $context -Arguments @(
                 "--config=$($context.ConfigPath)", "--expected-config-hash=$($context.ConfigHash)"
             )
@@ -133,7 +212,12 @@ try {
             $result.summary = if ($result.status -eq 'warning') { '一部の候補を取得できません。手入力できます。' }
                 else { '候補を更新しました。' }
             $result.detail = $response.diagnostics.message -join [Environment]::NewLine
-            $result.data = $response.result
+            # Use the CLI-validated names; Category is display metadata only.
+            $groups = @(foreach ($group in $context.Config.categories.PSObject.Properties) {
+                $names = @($group.Value.concepts.PSObject.Properties.Name | Where-Object { $_ -and $_ -cin $response.result.concepts })
+                if ($names.Count) { @{name=$group.Name; names=$names} }
+            })
+            $result.data = @{types=$response.result.types; concepts=$response.result.concepts; groups=$groups; configHash=$context.ConfigHash}
         }
         search {
             $options = @{ Raw = $true; Scope = $inputData.scope; Limit = 20 }
@@ -141,11 +225,23 @@ try {
                 if ($inputData.Contains($name)) { $options[$name] = $inputData[$name] }
             }
             $roots = Get-MdhGuiSearchRoots $context
+            . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
+            $rootIds = @{}
+            foreach ($source in $roots.Keys) {
+                try { $rootIds[$source] = Get-MdhGuiRootIdentity $roots[$source] }
+                catch { $rootIds[$source] = 'unavailable' }
+            }
             $response = Invoke-MdhSearch -Options $options -Context $context
+            foreach ($source in $roots.Keys) {
+                try {
+                    if ($rootIds[$source] -cne (Get-MdhGuiRootIdentity $roots[$source])) { $rootIds[$source] = 'unavailable' }
+                }
+                catch { $rootIds[$source] = 'unavailable' }
+            }
             $result.status = if ($response.exit_code -eq 0) { 'success' }
                 elseif ($response.status -eq 'partial') { 'partial' } else { 'failure' }
             $result.summary = '検索が終了しました。'
-            $result.data = @{ response = $response; conditions = $inputData; roots = $roots }
+            $result.data = @{ response = $response; conditions = $inputData; roots = $roots; rootIds = $rootIds }
         }
         openSearchResult {
             if ($inputData.source -cnotin 'daily','quicknotes' -or
@@ -163,14 +259,32 @@ try {
             $relative = [IO.Path]::GetRelativePath($root,$path)
             if ([IO.Path]::IsPathRooted($relative) -or $relative -eq '..' -or $relative.StartsWith('..' + [IO.Path]::DirectorySeparatorChar) -or
                 $relative -match '[:<>|"*?\x00-\x1f]') { throw '原文が設定ルート外または不適格です。' }
-            $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-            if ($item -isnot [IO.FileInfo]) { throw '原文は通常のファイルではありません。' }
-            for ($entry = $item; $entry; $entry = if ($entry -is [IO.FileInfo]) { $entry.Directory } else { $entry.Parent }) {
-                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '原文のパスにリンクがあります。' }
+            . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
+            $id = Get-MdhGuiRootIdentity $root
+            if (-not [string]::Equals($id, $inputData.rootId, [StringComparison]::Ordinal)) {
+                throw '検索時の保存先と同一であることを確認できません。再検索してください。'
+            }
+            $entry = $root
+            foreach ($part in $parts) {
+                $entry = [IO.Path]::Combine($entry, $part)
+                if ([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint) {
+                    throw '原文のパスにリンクがあります。'
+                }
             }
             $line = 0
-            $bytes = try { [IO.File]::ReadAllBytes($path) } catch { $null }
-            if ($null -ne $bytes -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ieq $inputData.hash) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+                # RootId prefixes the resolved path with three 16-digit hexadecimal fields.
+                $expected = [IO.Path]::Combine($id.Substring(48), $relative)
+                if (-not [string]::Equals([MdhSearchPath]::FinalPath($stream.SafeFileHandle), $expected, [StringComparison]::Ordinal)) {
+                    throw '原文の実パスが保存先と一致しません。'
+                }
+                $buffer = [IO.MemoryStream]::new()
+                try { $stream.CopyTo($buffer); $bytes = $buffer.ToArray() }
+                finally { $buffer.Dispose() }
+            }
+            finally { $stream.Dispose() }
+            if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ieq $inputData.hash) {
                 $line = $inputData.line
                 if ($line -gt ([regex]::Matches([Text.Encoding]::UTF8.GetString($bytes), '\r\n|\r|\n').Count + 1)) {
                     throw '指定行が原文の範囲外です。'
@@ -301,7 +415,7 @@ try {
     if ($ProfileMode) { [Console]::Error.WriteLine(('PROFILE 既存処理 {0:F0} ms' -f ($watch.Elapsed.TotalMilliseconds - $initialized))) }
 }
 catch {
-    if ($Operation -eq 'mdcopy') { exit 1 }
+    if ($Operation -eq 'mdcopy' -or $_.Exception.Data['MdhResponseLost']) { exit 1 }
     $result.status = if ($save) { 'partial' } else { 'failure' }
     $result.summary = if ($save) { '一部の処理が完了した可能性があります。再実行前に対象ファイルを確認してください。' }
         else { '処理を完了できませんでした。' }

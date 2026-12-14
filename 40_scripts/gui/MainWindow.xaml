@@ -43,6 +43,7 @@
             <Button x:Name="CollapseNav" Content="☰" ToolTip="サイドバーを切り替える" />
             <Button x:Name="GoHome" Content="⌂ Home" ToolTip="Home" />
             <Button x:Name="GoSearch" Content="⌕ Search" ToolTip="Search" />
+            <Button x:Name="GoKnowledge" Content="◇ Knowledge" ToolTip="Knowledge" Padding="4,6" />
             <Button x:Name="GoFiles" Content="▱ MDH Files" ToolTip="MDH Files" />
         </StackPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10,0">
@@ -76,8 +77,10 @@
                             </Expander>
                         </StackPanel>
                     </Border>
-                    <UniformGrid x:Name="HomePanels" Columns="2">
-                        <Border Background="#252526" Padding="12" Margin="0,0,6,8">
+                    <Grid x:Name="HomePanels">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Border x:Name="HomeFilePanel" Background="#252526" Padding="12" Margin="0,0,6,8" VerticalAlignment="Top">
                             <StackPanel>
                                 <TextBlock Text="MDH Files" Foreground="#BAE1FF" FontSize="18" FontWeight="SemiBold" />
                                 <Button x:Name="OpenToday" Content="今日の日報" />
@@ -87,11 +90,14 @@
                                 <Expander Header="QuickNotes" Foreground="#D4D4D4">
                                     <StackPanel x:Name="HomeNotes" />
                                 </Expander>
-                                <Button x:Name="CompactSearch" Content="Search →" Visibility="Collapsed" />
-                                <Button x:Name="CompactFiles" Content="すべてのMDH Files →" Visibility="Collapsed" />
+                                <WrapPanel>
+                                    <Button x:Name="CompactSearch" Content="Search →" Padding="6,4" Margin="0,5,4,0" Visibility="Collapsed" />
+                                    <Button x:Name="CompactKnowledge" Content="Knowledge →" Padding="6,4" Margin="0,5,4,0" Visibility="Collapsed" />
+                                    <Button x:Name="CompactFiles" Content="すべてのMDH Files →" Padding="6,4" Margin="0,5,4,0" Visibility="Collapsed" />
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
-                        <Border Background="#252526" Padding="12" Margin="0,0,0,8">
+                        <Border x:Name="HomeLinkPanel" Grid.Column="1" VerticalAlignment="Top" Background="#252526" Padding="12" Margin="0,0,0,8">
                             <StackPanel>
                                 <TextBlock Text="QuickLinks" Foreground="#BADDC9" FontSize="18" FontWeight="SemiBold" />
                                 <Button x:Name="ReloadLinks" Content="↻ 一覧再読み込み" />
@@ -105,7 +111,7 @@
                                 <StackPanel x:Name="LinkButtons" />
                             </StackPanel>
                         </Border>
-                    </UniformGrid>
+                    </Grid>
                 </StackPanel>
                 <StackPanel x:Name="Files" Visibility="Collapsed">
                     <TextBlock Text="MDH Files" Foreground="#BAE1FF" FontSize="24" FontWeight="SemiBold" />
@@ -151,6 +157,42 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
+                <StackPanel x:Name="Knowledge" Visibility="Collapsed">
+                    <DockPanel Margin="0,0,0,10">
+                        <Button x:Name="ReloadKnowledge" Content="↻ 再読み込み" DockPanel.Dock="Right" />
+                        <TextBlock Text="Knowledge" Foreground="#BAE1FF" FontSize="24" FontWeight="SemiBold" />
+                    </DockPanel>
+                    <StackPanel x:Name="KnowledgeBody" IsEnabled="False">
+                        <Border Background="#252526" Padding="12" CornerRadius="4" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="期間レポート" Foreground="#BADDC9" FontSize="16" Margin="0,0,0,8" />
+                                <WrapPanel>
+                                    <ComboBox x:Name="PeriodKind" SelectedIndex="0" Width="116" Style="{DynamicResource SearchCombo}" Margin="0,0,8,5">
+                                        <ComboBoxItem Content="Monthly" />
+                                        <ComboBoxItem Content="Weekly" />
+                                    </ComboBox>
+                                    <DatePicker x:Name="PeriodDate" Style="{DynamicResource SearchDatePicker}" Width="158" Margin="0,0,8,5" ToolTip="指定日を含む月または週" />
+                                    <Button x:Name="RunPeriod" Content="生成" />
+                                    <Button x:Name="OpenPeriod" Content="↗ 開く" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#252526" Padding="12" CornerRadius="4">
+                            <StackPanel>
+                                <WrapPanel>
+                                    <Button x:Name="AddCategory" Content="＋ Category" />
+                                    <Button x:Name="AddConcept" Content="＋ Concept" />
+                                    <Button x:Name="RunAll" Content="↻ 全件集約" ToolTip="絞り込みに関係なく全件を集約" />
+                                    <Button x:Name="OpenIndex" Content="↗ 索引を開く" />
+                                </WrapPanel>
+                                <TextBlock Text="Concept 名で絞り込み" Foreground="#B0BEC5" Margin="0,6" />
+                                <TextBox x:Name="ConceptFilter" Style="{DynamicResource SearchTextInput}" />
+                                <TextBlock Text="↻ 集約　↗ 生成済みのファイルを開く（最新とは限りません）" TextWrapping="Wrap" Foreground="#B0BEC5" Margin="0,8" />
+                                <StackPanel x:Name="KnowledgeTree" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
                 <StackPanel x:Name="SearchPage" Visibility="Collapsed" Background="#1F1F1F">
                     <TextBlock Text="Search" Foreground="#BAE1FF" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,12" />
                     <DockPanel LastChildFill="True">
@@ -190,7 +232,29 @@
                                             <StackPanel Margin="0,0,0,8">
                                                 <TextBlock Text="Concept" Margin="0,0,0,4" />
                                                 <ComboBox x:Name="SearchConcept" IsEditable="True" IsTextSearchEnabled="False"
-                                                          Style="{DynamicResource SearchCombo}" AutomationProperties.Name="Concept" />
+                                                          Style="{DynamicResource SearchCombo}" AutomationProperties.Name="Concept"
+                                                          DisplayMemberPath="Value" TextSearch.TextPath="Value" IsSynchronizedWithCurrentItem="False">
+                                                    <ComboBox.GroupStyle>
+                                                        <GroupStyle>
+                                                            <GroupStyle.ContainerStyle>
+                                                                <Style TargetType="GroupItem">
+                                                                    <Setter Property="Template">
+                                                                        <Setter.Value>
+                                                                            <ControlTemplate TargetType="GroupItem">
+                                                                                <Expander x:Name="ConceptCategory" IsExpanded="False" Foreground="#BADDC9">
+                                                                                    <Expander.Header>
+                                                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                                                    </Expander.Header>
+                                                                                    <ItemsPresenter Margin="18,0,0,4" />
+                                                                                </Expander>
+                                                                            </ControlTemplate>
+                                                                        </Setter.Value>
+                                                                    </Setter>
+                                                                </Style>
+                                                            </GroupStyle.ContainerStyle>
+                                                        </GroupStyle>
+                                                    </ComboBox.GroupStyle>
+                                                </ComboBox>
                                             </StackPanel>
                                         </UniformGrid>
                                         <TextBlock x:Name="SearchOptionsNotice" Foreground="#B0BEC5" TextWrapping="Wrap" Margin="0,0,0,8" />

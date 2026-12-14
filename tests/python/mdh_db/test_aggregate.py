@@ -37,6 +37,49 @@ def volume_alias(path):
     return Path(buffer.value).joinpath(*path.parts[1:])
 
 
+class KnowledgeTests(unittest.TestCase):
+    def test_operations_and_protection(self):
+        from mdh_db.aggregate import edit_knowledge
+        text = '{\r\n  "custom": 1.2300, "categories":{"未分類":{"concepts":{}}}\r\n}'
+        def edit(kind, action, **kw):
+            nonlocal text
+            text = edit_knowledge(text, dict(kind=kind, action=action, **kw))
+        edit("category", "add", name="Alpha")
+        edit("category", "edit", old="Alpha", name="Group")
+        edit("concept", "add", name="Sample", category="Group", keywords=["first"])
+        for case in [dict(kind="category", action="delete", old="Group"),
+                     dict(kind="category", action="edit", old="未分類", name="Other"),
+                     dict(kind="category", action="add", name=" "),
+                     dict(kind="concept", action="add", name="Ｓample", category="未分類"),
+                     dict(kind="concept", action="edit", old="Sample", name="New", category="Group", keywords=[1])]:
+            with self.assertRaises(AggregateError):
+                edit(**case)
+        edit("concept", "edit", old="Sample", name="New", origin="Group", category="未分類")
+        edit("category", "delete", old="Group")
+        self.assertEqual(json.loads(text)["categories"]["未分類"]["concepts"]["New"]["keywords"], ["first"])
+        edit("concept", "delete", old="New", category="未分類")
+        self.assertIn('"custom": 1.2300, ', text)
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+
+    def test_failed_or_conflicting_publish_retains_original(self):
+        from mdh_db.aggregate_cli import _knowledge
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            raw = b'\xef\xbb\xbf' + json.dumps({"categories":{"未分類":{"concepts":{}}}}).encode()
+            path.write_bytes(raw)
+            request = json.dumps({"kind":"save", "edit":json.dumps({"action":"add","kind":"category","name":"A"})})
+            args = Mock(config=path, expected_config_hash=sha256(raw).hexdigest(), request=request)
+            with patch("mdh_db.aggregate_output.os.replace", side_effect=OSError("locked")), self.assertRaises(OSError):
+                _knowledge(args, {})
+            self.assertEqual(path.read_bytes(), raw)
+            _knowledge(args, {})
+            updated = path.read_bytes()
+            self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
+            with self.assertRaises(ValueError):
+                _knowledge(args, {})
+            self.assertEqual(path.read_bytes(), updated)
+
+
 class AggregateTests(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()

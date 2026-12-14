@@ -15,6 +15,39 @@ $script:selecting = $false
 $script:filesStale = $false
 $script:linksStale = $false
 
+$script:linkExpansion = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
+$script:displayCache = @{}
+$script:displayConfigPath = Join-Path $PSScriptRoot '../../50_settings/config.json'
+
+function Sync-MdhGuiDisplayCache {
+    if (-not $script:displayCache.Count) { return }
+    try {
+        $hash = (Get-FileHash -LiteralPath $script:displayConfigPath -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($hash -and $hash -eq $script:displayCache.configHash) { return }
+    }
+    catch { Write-Verbose '表示設定を確認できないため再取得します。' }
+    $script:displayCache.Clear()
+}
+
+function Save-MdhGuiDisplayResult($Result) {
+    $cache = $script:displayCache
+    if (-not $Result.configHash -or $Result.status -ne 'success') { return }
+    if ($cache.configHash -ne $Result.configHash) { $cache.Clear() }
+    $cache.configHash = $Result.configHash
+    $sections = if ($Result.operation -eq 'lists') { $Result.data.files; $Result.data.links } else { $Result }
+    foreach ($section in $sections) {
+        if ($section.status -ne 'success') { continue }
+        switch ($section.operation) {
+            files {
+                $cache[$section.data.month] = $section.data.dates
+                $cache.notes = $section.data.notes
+            }
+            links { $cache.links = $section }
+            searchOptions { if ($section.dbStamp) { $cache.options = $section } }
+        }
+    }
+}
+
 function Show-MdhGuiResult($State, $SummaryText, $Detail) {
     $label, $brush = switch ($State) {
         success { '成功', 'success' }
@@ -36,6 +69,7 @@ function Show-MdhGuiResult($State, $SummaryText, $Detail) {
 function Set-MdhGuiBusy([bool]$Value) {
     $script:busy = $Value
     foreach ($name in $operationButtons) { $ui[$name].IsEnabled = -not $Value }
+    if ($ui.Knowledge) { $ui.Knowledge.IsEnabled = -not $Value }
     if ($ui.CopyDetails) { $ui.CopyDetails.IsEnabled = -not $Value -and $ui.Details.IsEnabled }
     $ui.HomeNotes.IsEnabled = $ui.FileNotes.IsEnabled = -not ($Value -or $script:filesStale)
     if ($ui.SearchResults) { $ui.SearchResults.IsEnabled = -not $Value }
@@ -59,6 +93,10 @@ function Invoke-MdhGuiOperation([string]$Operation, [hashtable]$InputData) {
     Set-MdhGuiBusy $true
     try {
         $timer.Start()
+        # Invalidate even when the outcome of a write cannot be established.
+        if ($Operation -in 'daily','todo','updateLinks','start','editLinks' -and $script:displayCache) {
+            $script:displayCache.Clear()
+        }
         $ui.Activity.Text = "実行中: $Operation"
         $script:job = Start-MdhGuiWorker $Operation -InputData $InputData -VerboseMode:$VerboseMode -ProfileMode:$ProfileMode
         if ($Operation -in 'files','lists') { $script:job.Month = $InputData.date.Substring(0,7) }
@@ -86,6 +124,22 @@ function Open-MdhGuiListedDaily([string]$Date) {
 
 function Request-MdhGuiLists {
     if ($script:busy -or (-not $script:pendingFiles -and -not $script:pendingLinks)) { return }
+    Sync-MdhGuiDisplayCache
+    $cache = $script:displayCache
+    $month = (Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate).Substring(0,7)
+    if ($script:pendingFiles -and $cache.ContainsKey($month) -and -not $script:filesStale) {
+        $script:pendingFiles = $false
+        if ($script:displayedMonth -ne $month) {
+            Set-MdhGuiListResult @{ operation = 'files'; status = 'success'; data = @{
+                month = $month; dates = $cache[$month]; notes = $cache.notes
+            } }
+        }
+    }
+    if ($script:pendingLinks -and $cache.links -and -not $script:linksStale) {
+        # Home keeps its buttons when hidden.
+        $script:pendingLinks = $false
+    }
+    if (-not $script:pendingFiles -and -not $script:pendingLinks) { return }
     $operation = if ($script:pendingFiles -and $script:pendingLinks) { 'lists' }
         elseif ($script:pendingFiles) { 'files' } else { 'links' }
     $arguments = if ($script:pendingFiles) { @{ date = Get-MdhGuiDateText $ui.MonthCalendar.DisplayDate } } else { @{} }
@@ -202,15 +256,30 @@ function Set-MdhGuiListResult($Result) {
     $ui.LinkButtons.Children.Clear()
     $ui.LinksMessage.Text = ''
     if (-not $Result.data.Count) { $ui.LinksMessage.Text = '登録リンクはありません。'; return }
-    $category = $null
+    $ui.LinkButtons.Tag = $Result
+    $panels = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     for ($index = 0; $index -lt $Result.data.Count; $index++) {
         $entry = $Result.data[$index]
-        if ($entry.Category -cne $category) {
-            $category = $entry.Category
+        $category = [string]$entry.Category
+        if (-not $panels.ContainsKey($category)) {
+            $panel = [Windows.Controls.StackPanel]::new()
+            $panels[$category] = $panel
             $heading = [Windows.Controls.TextBlock]::new()
             $heading.Text = $category
             $heading.FontWeight = 'SemiBold'
-            [void]$ui.LinkButtons.Children.Add($heading)
+            if ($ui.Compact.IsChecked) {
+                $section = [Windows.Controls.Expander]::new()
+                $section.Tag = $category
+                $section.Header = $heading
+                $section.Content = $panel
+                $section.IsExpanded = $script:linkExpansion.ContainsKey($category) -and $script:linkExpansion[$category]
+                $section.Add_Expanded({ param($sender) $script:linkExpansion[$sender.Tag] = $true })
+                $section.Add_Collapsed({ param($sender) $script:linkExpansion[$sender.Tag] = $false })
+                [void]$ui.LinkButtons.Children.Add($section)
+            } else {
+                [void]$ui.LinkButtons.Children.Add($heading)
+                [void]$ui.LinkButtons.Children.Add($panel)
+            }
         }
         $button = [Windows.Controls.Button]::new()
         $button.Content = $entry.Name
@@ -219,8 +288,170 @@ function Set-MdhGuiListResult($Result) {
         [Windows.Controls.ToolTipService]::SetShowOnDisabled($button, $true)
         $button.Tag = @{ index = $index; name = $entry.Name; target = $entry.Target }
         $button.Add_Click({ param($sender,$eventArgs) Invoke-MdhGuiOperation launchLink $sender.Tag })
-        [void]$ui.LinkButtons.Children.Add($button)
+        [void]$panels[$category].Children.Add($button)
     }
+}
+
+function Invoke-MdhGuiAggregate($Target, [switch]$OpenFile) {
+    if ($script:busy -or -not $script:knowledge) { return }
+    $request = @{kind=$Target.kind}
+    foreach ($key in 'name','period') { if ($Target[$key]) { $request[$key] = $Target[$key] } }
+    $request.configHash = $script:knowledge.configHash
+    if ($OpenFile) { Invoke-MdhGuiOperation openAggregate $request }
+    else { Invoke-MdhGuiOperation aggregate $request }
+}
+
+function Invoke-MdhGuiPeriod([switch]$OpenFile) {
+    if (-not $ui.PeriodDate.SelectedDate) {
+        Show-MdhGuiResult warning '対象日を選択してください。' ''
+        return
+    }
+    $day = Get-MdhGuiDateText $ui.PeriodDate.SelectedDate
+    $target = if ($ui.PeriodKind.SelectedIndex -eq 0) { @{kind='monthly';period=$day.Substring(0,7)} }
+        else { @{kind='weekly';period=$day} }
+    Invoke-MdhGuiAggregate $target -OpenFile:$OpenFile
+}
+
+function Edit-MdhGuiKnowledge($Target) {
+    if ($script:busy -or -not $script:knowledge) { return }
+    $isConcept = $Target.kind -eq 'concept'
+    $existing = $null -ne $Target.name
+    $dialog = [Windows.Markup.XamlReader]::Parse(@"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="440" MinWidth="340" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" Background="#1F1F1F" Foreground="#D4D4D4" FontSize="14">
+    <StackPanel Margin="18">
+        <TextBlock Text="名前" Margin="0,0,0,6"/>
+        <TextBox x:Name="EntryName" Style="{DynamicResource SearchTextInput}"/>
+        <StackPanel x:Name="ConceptFields">
+            <TextBlock Text="Category" Margin="0,12,0,6"/>
+            <ComboBox x:Name="Category" Style="{DynamicResource SearchCombo}"/>
+            <TextBlock Text="Keywords（1行に1件）" Margin="0,12,0,6"/>
+            <TextBox x:Name="Keywords" AcceptsReturn="True" Height="150" Padding="8" VerticalContentAlignment="Top"
+                     Background="#2D2D2D" Foreground="#D4D4D4" CaretBrush="#D4D4D4" VerticalScrollBarVisibility="Auto"/>
+        </StackPanel>
+        <TextBlock x:Name="Validation" TextWrapping="Wrap" Foreground="#F2C6A0" Margin="0,8"/>
+        <DockPanel LastChildFill="False">
+            <Button x:Name="Delete" Content="削除" Foreground="#FF8A80"/>
+            <Button x:Name="Save" Content="保存" DockPanel.Dock="Right"/>
+            <Button Content="キャンセル" IsCancel="True" DockPanel.Dock="Right"/>
+        </DockPanel>
+    </StackPanel>
+</Window>
+"@)
+    $dialog.Owner = $window
+    $dialog.Resources.MergedDictionaries.Add($styles)
+    $dialog.Title = if ($isConcept) { 'Concept' } else { 'Category' }
+    $nameBox = $dialog.FindName('EntryName')
+    $nameBox.Text = $Target.name
+    $categoryBox = $dialog.FindName('Category')
+    $keywordBox = $dialog.FindName('Keywords')
+    $deleteButton = $dialog.FindName('Delete')
+    if (-not $existing) { $deleteButton.Visibility = 'Collapsed' }
+    if ($isConcept) {
+        $categoryBox.ItemsSource = [string[]]$script:knowledge.groups.name
+        $categoryBox.SelectedItem = if ($existing) { $Target.category } else { '未分類' }
+        $keywordBox.Text = $Target.keywords -join [Environment]::NewLine
+    } else { $dialog.FindName('ConceptFields').Visibility = 'Collapsed' }
+    $originalKeywords = $keywordBox.Text
+    $dialog.FindName('Save').Add_Click({
+        if ([string]::IsNullOrWhiteSpace($nameBox.Text)) {
+            $dialog.FindName('Validation').Text = '名前を入力してください。'
+            return
+        }
+        $dialog.Tag = if ($existing) { 'edit' } else { 'add' }
+        $dialog.DialogResult = $true
+    })
+    $deleteButton.Add_Click({
+        if ([Windows.MessageBox]::Show($dialog, "「$($Target.name)」を設定から削除しますか？ 生成済みファイルは残ります。",
+                '削除の確認','YesNo','Warning','No') -eq 'Yes') {
+            $dialog.Tag = 'delete'
+            $dialog.DialogResult = $true
+        }
+    })
+    if ($dialog.ShowDialog() -ne $true) { return }
+    $change = @{kind=$Target.kind; action=$dialog.Tag; name=$nameBox.Text}
+    if ($existing) { $change.old = $Target.name }
+    if ($isConcept) {
+        if ($existing) { $change.origin = $Target.category }
+        $change.category = $categoryBox.SelectedItem
+        if ($keywordBox.Text -cne $originalKeywords) {
+            $change.keywords = @()
+            if ($keywordBox.Text.Length) { $change.keywords = @($keywordBox.Text -split '\r\n|\r|\n') }
+        }
+    }
+    Invoke-MdhGuiOperation saveKnowledge @{configHash=$script:knowledge.configHash;edit=(ConvertTo-Json $change -Compress)}
+}
+
+function New-MdhGuiKnowledgeRow($Target) {
+    $row = [Windows.Controls.DockPanel]::new()
+    $row.Margin = '0,3,0,0'
+    foreach ($action in '集約','開く') {
+        if ($action -eq '開く' -and $Target.kind -eq 'category') { continue }
+        $button = [Windows.Controls.Button]::new()
+        $button.Tag = $Target
+        $button.ToolTip = "$($Target.name) を$action"
+        if ($action -eq '集約') {
+            $button.Content = '↻'
+            $button.Add_Click({ param($sender) Invoke-MdhGuiAggregate $sender.Tag })
+        } else {
+            $button.Content = '↗'
+            $button.Add_Click({ param($sender) Invoke-MdhGuiAggregate $sender.Tag -OpenFile })
+        }
+        [Windows.Controls.DockPanel]::SetDock($button,'Right')
+        [void]$row.Children.Add($button)
+    }
+    if ($Target.kind -ne 'category' -or $Target.name -cne '未分類') {
+        $editButton = [Windows.Controls.Button]::new()
+        $editButton.Content = '編集'
+        $editButton.Tag = $Target
+        $editButton.Add_Click({ param($sender) Edit-MdhGuiKnowledge $sender.Tag })
+        [Windows.Controls.DockPanel]::SetDock($editButton,'Right')
+        [void]$row.Children.Add($editButton)
+    }
+    $label = [Windows.Controls.TextBlock]::new()
+    $label.Text = $Target.name
+    $label.TextWrapping = 'Wrap'
+    $label.VerticalAlignment = 'Center'
+    $label.Tag = $Target
+    if ($Target.kind -eq 'concept') {
+        $label.Add_MouseLeftButtonDown({
+            param($sender,$eventArgs)
+            if ($eventArgs.ClickCount -eq 2) { Invoke-MdhGuiAggregate $sender.Tag -OpenFile }
+        })
+    } else { $label.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#BADDC9') }
+    [void]$row.Children.Add($label)
+    return $row
+}
+
+function Show-MdhGuiKnowledge {
+    $ui.KnowledgeTree.Children.Clear()
+    $ui.KnowledgeBody.IsEnabled = $null -ne $script:knowledge
+    $filter = $ui.ConceptFilter.Text.Trim()
+    foreach ($group in $script:knowledge.groups) {
+        $items = [Windows.Controls.StackPanel]::new()
+        $items.Margin = '22,0,0,6'
+        foreach ($item in $group.items) {
+            if ($filter -and -not $item.name.Contains($filter,[StringComparison]::OrdinalIgnoreCase)) { continue }
+            $row = New-MdhGuiKnowledgeRow @{kind='concept'; name=$item.name; category=$group.name; keywords=$item.keywords}
+            [void]$items.Children.Add($row)
+        }
+        if ($filter -and -not $items.Children.Count) { continue }
+        $section = [Windows.Controls.Expander]::new()
+        $section.Header = New-MdhGuiKnowledgeRow @{kind='category'; name=$group.name}
+        $section.Content = $items
+        $section.IsExpanded = $true
+        [void]$ui.KnowledgeTree.Children.Add($section)
+    }
+}
+
+function Update-MdhGuiKnowledge([switch]$Reload) {
+    if ($script:busy) { return }
+    Sync-MdhGuiDisplayCache
+    if ($Reload) { $script:displayCache.Remove('knowledge') }
+    $script:knowledge = $script:displayCache.knowledge
+    Show-MdhGuiKnowledge
+    if (-not $script:knowledge) { Invoke-MdhGuiOperation knowledge }
 }
 
 function Set-MdhGuiPage([string]$Page) {
@@ -230,14 +461,47 @@ function Set-MdhGuiPage([string]$Page) {
     }
     if ($script:currentPage -eq $Page) { return }
     $script:currentPage = $Page
-    foreach ($name in 'Home','Files','SearchPage') {
+    foreach ($name in 'Home','Files','SearchPage','Knowledge') {
         $ui[$name].Visibility = if ($name -eq $Page) { 'Visible' } else { 'Collapsed' }
     }
-    if ($Page -ne 'SearchPage') { Queue-MdhGuiLists $true ($Page -eq 'Home') }
+    if ($Page -eq 'Knowledge') { Update-MdhGuiKnowledge }
+    elseif ($Page -ne 'SearchPage') { Queue-MdhGuiLists $true ($Page -eq 'Home') }
+}
+
+function Expand-MdhGuiSelectedConcept {
+    $picker = $ui.SearchConcept
+    if (-not $picker.IsDropDownOpen -or -not $picker.Text) { return }
+    $popup = $picker.Template.FindName('PART_Popup', $picker)
+    if (-not $popup.Child) { return }
+    $popup.Child.UpdateLayout()
+    # Group containers live in the popup's separate visual tree.
+    $nodes = [Collections.Generic.Stack[Windows.DependencyObject]]::new()
+    $nodes.Push($popup.Child)
+    while ($nodes.Count) {
+        $node = $nodes.Pop()
+        if ($node -is [Windows.Controls.GroupItem]) {
+            if ($node.DataContext.Items.Value -contains $picker.Text) {
+                $section = $node.Template.FindName('ConceptCategory', $node)
+                if ($section) { $section.IsExpanded = $true; $section.BringIntoView() }
+                return
+            }
+            continue
+        }
+        for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node); $i++) {
+            $nodes.Push([Windows.Media.VisualTreeHelper]::GetChild($node,$i))
+        }
+    }
 }
 
 function Update-MdhGuiSearchOptions {
     if ($script:busy) { return }
+    Sync-MdhGuiDisplayCache
+    $options = $script:displayCache.options
+    if ($options -and $options.dbStamp -ceq (Get-MdhGuiDbStamp $options.store)) {
+        Expand-MdhGuiSelectedConcept
+        return
+    }
+    $script:displayCache.Remove('options')
     Set-MdhGuiSearchOptions $null '候補を取得中…'
     Invoke-MdhGuiOperation searchOptions
 }
@@ -252,10 +516,30 @@ function Set-MdhGuiSearchOptions($Options, [string]$Message) {
     foreach ($key in 'types','concepts') {
         $control = if ($key -eq 'types') { $ui.SearchType } else { $ui.SearchConcept }
         $text = $control.Text
-        $control.ItemsSource = if ($Options) { ,$Options[$key] } else { $null }
+        if (-not $Options) { $control.ItemsSource = $null }
+        elseif ($key -eq 'types') { $control.ItemsSource = $Options.types }
+        else {
+            $entries = [Collections.ArrayList]::new()
+            $groups = $Options.groups
+            if ($script:displayCache.knowledge -and $script:displayCache.configHash -eq $Options.configHash) {
+                $groups = foreach ($category in $script:displayCache.knowledge.groups) {
+                    @{ name=$category.name; names=@($category.items | ForEach-Object { $_.name }) }
+                }
+            }
+            foreach ($group in $groups) {
+                foreach ($name in $group.names) {
+                    if ($Options.concepts -cnotcontains $name) { continue }
+                    [void]$entries.Add([Collections.Generic.KeyValuePair[string,string]]::new($group.name,$name))
+                }
+            }
+            $view = [Windows.Data.ListCollectionView]::new($entries)
+            [void]$view.GroupDescriptions.Add([Windows.Data.PropertyGroupDescription]::new('Key'))
+            $control.ItemsSource = $view
+        }
         $control.Text = $text
     }
     $ui.SearchOptionsNotice.Text = $Message
+    if ($Options) { Expand-MdhGuiSelectedConcept }
 }
 
 function Invoke-MdhGuiSearch {
@@ -291,7 +575,7 @@ function Add-MdhGuiSearchText($Panel, [string]$Text, [string]$Color, [hashtable]
     return $element
 }
 
-function Add-MdhGuiSearchCard($Panel, $Hit, [string]$Source, [string]$SearchRoot, [switch]$Related) {
+function Add-MdhGuiSearchCard($Panel, $Hit, [string]$Source, [string]$SearchRoot, [string]$RootId, [switch]$Related) {
     $card = [Windows.Controls.StackPanel]::new()
     $card.Margin = [Windows.Thickness]::new(0,4,0,8)
     $card.Background = [Windows.Media.BrushConverter]::new().ConvertFromString('#252526')
@@ -299,7 +583,7 @@ function Add-MdhGuiSearchCard($Panel, $Hit, [string]$Source, [string]$SearchRoot
     $rowGroups = @($Hit.matches | Group-Object line | Sort-Object { [long]$_.Name })
     $line = if ($Hit.kind -eq 'topic' -and -not $Related) { $Hit.topic_start_line }
         elseif ($Hit.start_line) { $Hit.start_line } elseif ($rowGroups.Count) { [long]$rowGroups[0].Name }
-    $open = @{ source=$Source; searchRoot=$SearchRoot; path=$Hit.path; hash=$Hit.snapshot_hash; line=[long]$line }
+    $open = @{ source=$Source; searchRoot=$SearchRoot; rootId=$RootId; path=$Hit.path; hash=$Hit.snapshot_hash; line=[long]$line }
     $header = [Windows.Controls.DockPanel]::new()
     [void]$card.Children.Add($header)
     $button = [Windows.Controls.Button]::new()
@@ -424,7 +708,7 @@ function Set-MdhGuiSearchResult($Result) {
         if ($data.incomplete) { $status.Add("$source · 不完全") }
         if ($data.stale_in_scope) { $status.Add("$source · STALE $($data.stale_in_scope)件") }
         foreach ($hit in $data.hits) {
-            Add-MdhGuiSearchCard $view $hit $source $Result.data.roots[$source]
+            Add-MdhGuiSearchCard $view $hit $source $Result.data.roots[$source] $Result.data.rootIds[$source]
             $returned++
         }
         if ($data.related) { $related = @($data.related.hits) }
@@ -434,7 +718,7 @@ function Set-MdhGuiSearchResult($Result) {
         $box.Header = "関連候補 ($($related.Count))"
         $items = [Windows.Controls.StackPanel]::new()
         $box.Content = $items
-        foreach ($hit in $related) { Add-MdhGuiSearchCard $items $hit daily $Result.data.roots.daily -Related }
+        foreach ($hit in $related) { Add-MdhGuiSearchCard $items $hit daily $Result.data.roots.daily $Result.data.rootIds.daily -Related }
         [void]$view.Children.Add($box)
     }
     $count = if ($response.search_window) {
@@ -448,16 +732,76 @@ function Set-MdhGuiSearchResult($Result) {
     $script:hasSearchResult = $true
 }
 
+function Update-MdhGuiHomeLayout {
+    $compact = $ui.Compact.IsChecked
+    $stack = $compact -or $window.ActualWidth -lt 640
+    [Windows.Controls.Grid]::SetColumn($ui.HomeLinkPanel, [int](-not $stack))
+    [Windows.Controls.Grid]::SetRow($ui.HomeLinkPanel, [int]($stack -and -not $compact))
+    [Windows.Controls.Grid]::SetRow($ui.HomeFilePanel, [int]$compact)
+    foreach ($panel in $ui.HomeLinkPanel,$ui.HomeFilePanel) {
+        [Windows.Controls.Grid]::SetColumnSpan($panel, 1 + [int]$stack)
+    }
+}
+
+function Get-MdhGuiWorkArea($Saved) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $screen = [Windows.Forms.Screen]::FromHandle([Windows.Interop.WindowInteropHelper]::new($window).Handle)
+        $scale = [Windows.Media.VisualTreeHelper]::GetDpi($window)
+        if ($Saved -and $screen.DeviceName -ne $Saved.monitor) {
+            $original = [Windows.Forms.Screen]::AllScreens | Where-Object DeviceName -eq $Saved.monitor
+            if ($original) { $screen = $original; $scale = $Saved.scale }
+        }
+        $area = $screen.WorkingArea
+        return @{ monitor=$screen.DeviceName; scale=$scale; bounds=[Windows.Rect]::new(
+            $area.Left/$scale.DpiScaleX, $area.Top/$scale.DpiScaleY,
+            $area.Width/$scale.DpiScaleX, $area.Height/$scale.DpiScaleY) }
+    }
+    catch { return @{ bounds=[Windows.SystemParameters]::WorkArea } }
+}
+
 function Set-MdhGuiMode {
-    $window.WindowState = 'Normal'
     $compactMode = $ui.Compact.IsChecked
+    if ($compactMode) {
+        $display = Get-MdhGuiWorkArea
+        $area = $display.bounds
+        $bounds = $window.RestoreBounds
+        $script:fullPlacement = @{ rect=$bounds; state=$window.WindowState; monitor=$display.monitor; scale=$display.scale }
+        $window.WindowState = 'Normal'
+        $width = 420
+        $window.MaxHeight = $area.Height
+        $left = if ($bounds.Left + $bounds.Width/2 -le $area.Left + $area.Width/2) { $area.Left } else { $area.Right - $width }
+        $top = $bounds.Top
+    } else {
+        $saved = $script:fullPlacement
+        $area = (Get-MdhGuiWorkArea $saved).bounds
+        $width = $saved.rect.Width
+        $window.SizeToContent = 'Manual'
+        $window.MaxHeight = [double]::PositiveInfinity
+        $window.Height = [math]::Min($saved.rect.Height,$area.Height)
+        $left = $saved.rect.Left
+        $top = $saved.rect.Top
+        $window.WindowState = 'Normal'
+    }
+    $window.Width = [math]::Min([double]$width,$area.Width)
+    $window.Left = [math]::Max($area.Left,[math]::Min([double]$left,$area.Right-$window.Width))
+    if ($compactMode) {
+        $window.SizeToContent = 'Height'
+        $window.UpdateLayout()
+    }
+    $height = if ($compactMode) { $window.ActualHeight } else { $window.Height }
+    $window.Top = [math]::Max($area.Top,[math]::Min([double]$top,$area.Bottom-$height))
+    if (-not $compactMode) { $window.WindowState = $saved.state }
+    Update-MdhGuiHomeLayout
+    if (-not $script:linksStale -and $ui.LinkButtons.Children.Count -and $ui.LinkButtons.Tag) {
+        Set-MdhGuiListResult $ui.LinkButtons.Tag
+    }
     $ui.Sidebar.Visibility = if ($compactMode) { 'Collapsed' } else { 'Visible' }
     $ui.HomeHeading.Visibility = if ($compactMode) { 'Collapsed' } else { 'Visible' }
     $ui.CompactSearch.Visibility = if ($compactMode) { 'Visible' } else { 'Collapsed' }
+    $ui.CompactKnowledge.Visibility = if ($compactMode) { 'Visible' } else { 'Collapsed' }
     $ui.CompactFiles.Visibility = if ($compactMode) { 'Visible' } else { 'Collapsed' }
     $ui.Compact.Content = if ($compactMode) { 'Full' } else { 'Compact' }
-    $window.Width = if ($compactMode) { 420 } else { 860 }
-    $window.Height = if ($compactMode) { [math]::Min(690, [Windows.SystemParameters]::WorkArea.Height) } else { 680 }
 }
 
 function Update-MdhGuiOperation {
@@ -479,6 +823,20 @@ function Update-MdhGuiOperation {
             }
             else { Show-MdhGuiListFailure lists $result.detail }
         }
+        elseif ($result.operation -in 'knowledge','saveKnowledge') {
+            if ($result.status -eq 'success') {
+                if ($result.operation -eq 'saveKnowledge') {
+                    $script:displayCache.Clear()
+                    Set-MdhGuiSearchOptions $null '設定を保存しました。候補を開くと更新します。'
+                    Show-MdhGuiResult success $result.summary ''
+                }
+                $script:knowledge = $result.data
+                if ($script:displayCache.configHash -ne $result.data.configHash) { $script:displayCache.Clear() }
+                $script:displayCache.configHash = $result.data.configHash
+                $script:displayCache.knowledge = $result.data
+                Show-MdhGuiKnowledge
+            } else { Show-MdhGuiResult failure $result.summary $result.detail }
+        }
         elseif ($result.operation -eq 'searchOptions') { Set-MdhGuiSearchOptions $result.data $result.summary }
         elseif ($result.operation -eq 'search') { Set-MdhGuiSearchResult $result }
         elseif ($result.operation -in 'files','links') { Set-MdhGuiListResult $result }
@@ -491,6 +849,9 @@ function Update-MdhGuiOperation {
             if (Test-MdhGuiDailyCreated $result) {
                 $script:pendingFiles = $true
             }
+        }
+        if ($result.operation -in 'lists','files','links','searchOptions') {
+            Save-MdhGuiDisplayResult $result
         }
     }
     catch {
@@ -525,6 +886,12 @@ function Update-MdhGuiOperation {
             catch {
                 Write-Verbose $_.Exception.Message -Verbose:$VerboseMode
             }
+        }
+        if ($script:job.Operation -eq 'saveKnowledge') {
+            $script:displayCache.Clear()
+            $script:knowledge = $null
+            Show-MdhGuiKnowledge
+            $message = '保存結果が不明です。再読み込みして設定を確認してください。'
         }
         if ($script:job.Operation -eq 'search') { Show-MdhGuiSearchNotice '検索結果を確認できませんでした。' }
         if ($script:job.Operation -eq 'searchOptions') { Set-MdhGuiSearchOptions $null '候補を取得できません。手入力できます。' }
@@ -570,9 +937,10 @@ try {
     $window.Resources.MergedDictionaries.Add($styles)
     $ui = @{}
     $operationButtons = @('MarkdownCopy','Start','UpdateDaily','UpdateTodo','UpdateSelected','UpdatePrevious','OpenToday',
-        'OpenPrevious','OpenTodo','OpenFilesTodo','ReloadLinks','EditLinks','UpdateLinks','OpenSelected','ReloadFiles','RunSearch')
+        'OpenPrevious','OpenTodo','OpenFilesTodo','ReloadLinks','EditLinks','UpdateLinks','OpenSelected','ReloadFiles','RunSearch','GoKnowledge','CompactKnowledge')
     foreach ($name in $operationButtons + @('Compact','OnTop','Unpinned','Sidebar','CollapseNav','GoHome','GoFiles','GoSearch','CompactSearch','SearchPage','SearchScope','SearchAdvanced','SearchOptionsNotice','SearchQuery','SearchFrom','SearchTo','SearchType','SearchConcept','SearchStale','SearchRelated','ClearSearch','SearchSummary','SearchNotice','SearchResults','Home','HomeHeading','Files',
-        'HomePanels','DailyLayout','CalendarPanel','CompactFiles','HomeNotes','FileNotes','HomeFilesMessage','FilesMessage','LinkButtons','LinksMessage','SkipDb','NoOpen',
+        'AddCategory','AddConcept','Knowledge','KnowledgeTree','KnowledgeBody','ConceptFilter','ReloadKnowledge','RunAll','OpenIndex','PeriodKind','PeriodDate','RunPeriod','OpenPeriod',
+        'HomePanels','HomeLinkPanel','HomeFilePanel','DailyLayout','CalendarPanel','CompactFiles','HomeNotes','FileNotes','HomeFilesMessage','FilesMessage','LinkButtons','LinksMessage','SkipDb','NoOpen',
         'UpdateDate','SelectedDate','MonthCalendar','DailyList','DailyListHeading','DailyListEmpty','Progress','Activity','Status','Summary','Details','DetailText',
         'CopyDetails','CopyFeedback','VersionLabel')) {
         $ui[$name] = $window.FindName($name)
@@ -607,10 +975,21 @@ try {
             Invoke-MdhGuiOperation openDaily @{ date = Get-MdhGuiDateText $ui.SelectedDate.SelectedDate }
         }
     })
-    $ui.ReloadFiles.Add_Click({ Queue-MdhGuiLists $true $false })
-    $ui.ReloadLinks.Add_Click({ Queue-MdhGuiLists $false $true })
+    $ui.ReloadFiles.Add_Click({ $script:displayCache.Clear(); Queue-MdhGuiLists $true $false })
+    $ui.ReloadLinks.Add_Click({ $script:displayCache.Remove('links'); Queue-MdhGuiLists $false $true })
     $ui.EditLinks.Add_Click({ Invoke-MdhGuiOperation editLinks })
     $ui.UpdateLinks.Add_Click({ Invoke-MdhGuiOperation updateLinks })
+    $ui.GoKnowledge.Add_Click({ Set-MdhGuiPage Knowledge })
+    $ui.CompactKnowledge.Add_Click({ Set-MdhGuiPage Knowledge })
+    $ui.ReloadKnowledge.Add_Click({ Update-MdhGuiKnowledge -Reload })
+    $ui.ConceptFilter.Add_TextChanged({ Show-MdhGuiKnowledge })
+    $ui.AddCategory.Add_Click({ Edit-MdhGuiKnowledge @{kind='category'} })
+    $ui.AddConcept.Add_Click({ Edit-MdhGuiKnowledge @{kind='concept'} })
+    $ui.RunAll.Add_Click({ Invoke-MdhGuiAggregate @{kind='all'} })
+    $ui.OpenIndex.Add_Click({ Invoke-MdhGuiAggregate @{kind='all'} -OpenFile })
+    $ui.PeriodDate.SelectedDate = [datetime]::Today
+    $ui.RunPeriod.Add_Click({ Invoke-MdhGuiPeriod })
+    $ui.OpenPeriod.Add_Click({ Invoke-MdhGuiPeriod -OpenFile })
     $ui.GoHome.Add_Click({ Set-MdhGuiPage Home })
     $ui.GoFiles.Add_Click({ Set-MdhGuiPage Files })
     $ui.CompactFiles.Add_Click({ Set-MdhGuiPage Files })
@@ -636,7 +1015,19 @@ try {
             $sender.Children[1].Margin = [Windows.Thickness]::new($gap,0,0,8)
         })
     }
-    $ui.SearchAdvanced.Add_Expanded({ Update-MdhGuiSearchOptions })
+    $ui.SearchPage.Add_PreviewKeyDown({
+        param($sender,$eventArgs)
+        if ($eventArgs.Key -eq 'F5' -and -not $script:busy) {
+            $eventArgs.Handled = $true
+            $script:displayCache.Remove('options')
+            Update-MdhGuiSearchOptions
+        }
+    })
+    # Category expanders raise the same bubbling event. Only load for the outer panel.
+    $ui.SearchAdvanced.Add_Expanded({
+        param($sender,$eventArgs)
+        if ($eventArgs.OriginalSource -eq $sender) { Update-MdhGuiSearchOptions }
+    })
     foreach ($picker in $ui.SearchType,$ui.SearchConcept) {
         $picker.Add_DropDownOpened({ Update-MdhGuiSearchOptions })
     }
@@ -653,6 +1044,7 @@ try {
         $ui.Sidebar.Width = if ($collapsed) { 49 } else { 114 }
         $ui.GoHome.Content = if ($collapsed) { '⌂' } else { '⌂ Home' }
         $ui.GoSearch.Content = if ($collapsed) { '⌕' } else { '⌕ Search' }
+        $ui.GoKnowledge.Content = if ($collapsed) { '◇' } else { '◇ Knowledge' }
         $ui.GoFiles.Content = if ($collapsed) { '▱' } else { '▱ MDH Files' }
     })
     $ui.Compact.Add_Click({
@@ -665,7 +1057,12 @@ try {
         $ui.OnTop.ToolTip = if ($window.Topmost) { '最前面表示 ON' } else { '最前面表示 OFF' }
     })
     $window.Add_SizeChanged({
-        $ui.HomePanels.Columns = if ($ui.Compact.IsChecked -or $window.ActualWidth -lt 640) { 1 } else { 2 }
+        param($sender,$eventArgs)
+        if ($ui.Compact.IsChecked -and $eventArgs.HeightChanged -and $window.SizeToContent -eq 'Height') {
+            $area = (Get-MdhGuiWorkArea).bounds
+            $window.Top = [math]::Max($area.Top,[math]::Min($window.Top,$area.Bottom-$eventArgs.NewSize.Height))
+        }
+        Update-MdhGuiHomeLayout
     })
     $ui.DailyLayout.Add_SizeChanged({
         param($sender, $eventArgs)

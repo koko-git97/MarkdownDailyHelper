@@ -38,13 +38,15 @@ def _arguments(argv):
     parser = Arguments(add_help=False)
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("environment", add_help=False)
-    for operation in ("reverse", "run", "monthly", "weekly"):
+    for operation in ("reverse", "run", "monthly", "weekly", "knowledge"):
         command = commands.add_parser(operation, add_help=False)
         for key in ("config", "daily-root", "aggregate-root", "cwd"):
             command.add_argument(f"--{key}", type=_absolute, required=True)
         for key in ("quicknotes-root", "todo-file"):
             command.add_argument(f"--{key}", type=_absolute)
-        if operation in ("monthly", "weekly"):
+        if operation == "knowledge":
+            command.add_argument("--request", required=True)
+        elif operation in ("monthly", "weekly"):
             period = command.add_mutually_exclusive_group()
             period.add_argument("--period")
             period.add_argument("--previous", action="store_true")
@@ -63,7 +65,7 @@ def _arguments(argv):
 def _check_environment():
     if sys.version_info < (3, 10):
         raise RuntimeError("MDH aggregation requires Python 3.10+")
-    for name, expected in (("markdown-it-py", "3.0.0"), ("mdurl", "0.1.2")):
+    for name, expected in (("markdown-it-py", "4.3.0"), ("mdurl", "0.1.2")):
         if version(name) != expected:
             raise RuntimeError(f"{name}=={expected} is required; see mdh_db/requirements.txt")
     import markdown_it
@@ -301,6 +303,66 @@ def _execute(args, report, issues):
     return (1 if successful else 4) if issues else 0
 
 
+def _knowledge(args, report):
+    """GUI-only catalog and explicit open. Never accept an output path from a card."""
+    from .aggregate import decode_config, read_concepts, output_parts
+    from .aggregate_output import OutputDirectory, assert_owner, generated_bytes
+    from .period import resolve_period
+
+    if not args.expected_config_hash:
+        raise InputError("Config snapshot required")
+    snapshot = _config_snapshot(args.config, args.expected_config_hash)
+    config = decode_config(snapshot.decode("utf-8-sig"))
+    concepts = read_concepts(config)
+    request = json.loads(args.request)
+    if not isinstance(request, dict):
+        raise InputError("Invalid knowledge request")
+    kind = request.get("kind")
+    if kind == "save":
+        from .aggregate import edit_knowledge
+        from .aggregate_output import publish
+        change = json.loads(request["edit"])
+        if not isinstance(change, dict):
+            raise InputError("Invalid edit")
+        content = edit_knowledge(snapshot.decode("utf-8-sig"), change)
+        raw = content.encode("utf-8-sig" if snapshot.startswith(b"\xef\xbb\xbf") else "utf-8")
+        config = decode_config(content)
+        report["changed"] = publish(args.config, raw, expected=snapshot)
+        report["hash"] = sha256(raw).hexdigest()
+        kind = "catalog"
+    if kind == "catalog":
+        report["groups"] = [
+            {"name": name, "items": [{"name": key, "keywords": value.get("keywords", [])}
+                                    for key, value in group["concepts"].items()]}
+            for name, group in config["categories"].items()
+        ]
+        return 0
+    if kind == "concept":
+        item = next((c for c in concepts if c.name == request.get("name")), None)
+        if not item:
+            raise InputError("Concept が見つかりません。")
+        path = args.aggregate_root.joinpath("Concept", *output_parts(item))
+        expected = generated_bytes("", "aggregate", item.name)
+    elif kind == "all":
+        path = args.aggregate_root / "Concept" / "index.md"
+        expected = generated_bytes("", "index")
+    elif kind in ("monthly", "weekly"):
+        period = resolve_period(kind, request.get("period"), False, date.today())
+        path = args.aggregate_root / kind.capitalize() / f"{period.key}.md"
+        expected = generated_bytes("", kind, period=period.key)
+    else:
+        raise InputError("Unknown output kind")
+    root = OutputDirectory(args.aggregate_root, args.aggregate_root)
+    target, check = _target(path, args, root)
+    if not target.is_file():
+        raise InputError("生成済みファイルがありません。")
+    assert_owner(target.read_bytes(), expected)
+    check()
+    _validate_config(args.config, args.expected_config_hash)
+    report["path"] = str(path)
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     operation = argv[0] if argv else None
@@ -320,7 +382,9 @@ def main(argv=None):
             diagnostics.append({"code": "PYTHON_ENVIRONMENT", "message": str(error)})
         else:
             try:
-                if period_operation:
+                if operation == "knowledge":
+                    code = _knowledge(args, report)
+                elif period_operation:
                     code = _execute_period(args, report)
                 else:
                     code = 0 if operation == "environment" else _execute(args, report, diagnostics)

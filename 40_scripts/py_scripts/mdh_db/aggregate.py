@@ -121,6 +121,63 @@ def insert_concept(text: str, config: dict, name: str, category: str) -> str:
     return updated
 
 
+def edit_knowledge(text: str, change: dict) -> str:
+    """Apply one dialog operation to a validated snapshot, replacing only categories."""
+    config = decode_config(text)
+    read_concepts(config)
+    groups = config["categories"]
+    action, kind = change.get("action"), change.get("kind")
+    name, old = change.get("name"), change.get("old")
+    if action not in ("add", "edit", "delete") or kind not in ("category", "concept"):
+        raise AggregateError("不正な編集操作です。")
+    if action != "delete" and (not isinstance(name, str) or not name.strip() or "\n" in name or "\r" in name):
+        raise AggregateError("名前を1行で入力してください。")
+    if kind == "category":
+        source = destination = groups
+        value = {"concepts": {}}
+    else:
+        category = change.get("category")
+        origin = change.get("origin", category)
+        if origin not in groups or category not in groups:
+            raise AggregateError("所属Categoryを選択してください。")
+        source = groups[origin]["concepts"]
+        destination = groups[category]["concepts"]
+        value = {"keywords": []}
+    if action != "add":
+        if old not in source:
+            raise AggregateError("編集対象がありません。再読み込みしてください。")
+        if kind == "category" and old == UNCATEGORIZED:
+            raise AggregateError("未分類は変更・削除できません。")
+        value = source[old]
+        if action == "delete" and kind == "category" and value["concepts"]:
+            raise AggregateError("空のCategoryだけ削除できます。")
+        if action == "delete" or source is not destination or name != old:
+            del source[old]
+    if action != "delete":
+        if name in destination and destination[name] is not value:
+            raise AggregateError("同じ名前が既にあります。")
+        if kind == "concept" and "keywords" in change:
+            value["keywords"] = change["keywords"]
+        destination[name] = value
+
+    concepts = read_concepts(config)
+    parts = {c.name: output_parts(c) for c in concepts}
+    if conflicts(parts, {c.name: c.category for c in concepts}):
+        raise AggregateError("集約ファイルの保存先が重複します。")
+    start = _member_offset(text, _JSON_WHITESPACE.match(text).end(), "categories")
+    original, end = _CONFIG_DECODER.raw_decode(text, start)
+    if groups == original:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    indent = re.match(r"[ \t]*", text[text.rfind("\n", 0, start) + 1:]).group()
+    replacement = json.dumps(groups, ensure_ascii=False, indent=2, allow_nan=False,
+                             default=lambda number: json.loads(number.literal))
+    updated = text[:start] + replacement.replace("\n", newline + indent) + text[end:]
+    if decode_config(updated) != config:
+        raise AggregateError("対象外の設定値が変わるため保存を中止しました。")
+    return updated
+
+
 def read_categories(config: dict) -> list[str]:
     if not isinstance(config, dict):
         raise AggregateError("config.json must be a JSON object")

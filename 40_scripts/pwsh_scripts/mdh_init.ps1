@@ -189,13 +189,18 @@ function Initialize-MDH {
         [Parameter(Mandatory)][string]$MDHRoot,
         [Parameter(Mandatory)][string]$MDHConfig,
         [switch]$RequireExisting,
-        [switch]$AllowInvalidConfiguration
+        [switch]$AllowInvalidConfiguration,
+        [ref]$DisplayContext
     )
 
     $script:MDHRoot = [IO.Path]::GetFullPath($MDHRoot)
     $script:MDHConfigPath = [IO.Path]::GetFullPath($MDHConfig)
     try {
-        $config = Read-MdhConfiguration -MDHRoot $MDHRoot -MDHConfig $MDHConfig
+        if ($DisplayContext) {
+            $snapshot = Get-MdhConfigContext
+            $config = $snapshot.Config
+        }
+        else { $config = Read-MdhConfiguration -MDHRoot $MDHRoot -MDHConfig $MDHConfig }
     }
     catch {
         if (-not $AllowInvalidConfiguration -or $RequireExisting) { throw }
@@ -208,4 +213,5 @@ function Initialize-MDH {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
     }
+    if ($DisplayContext) { $DisplayContext.Value = $snapshot }
 }

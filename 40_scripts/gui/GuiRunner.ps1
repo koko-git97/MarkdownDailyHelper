@@ -1,3 +1,105 @@
+# Search cards bind to the directory itself, not just its configured spelling.
+function Get-MdhGuiRootIdentity([string]$Root) {
+    if (-not ('MdhSearchPath' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class MdhSearchPath {
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileId { public ulong Volume, Low, High; }
+
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll")]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int kind, out FileId id, uint size);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder path, uint size, uint flags);
+
+    public static string FinalPath(SafeFileHandle handle) {
+        var path = new StringBuilder(32768);
+        uint n = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+        if (n == 0 || n >= path.Capacity) throw new IOException("実パスを確認できません。");
+        return path.ToString();
+    }
+
+    public static string RootId(string path) {
+        // OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS for a directory.
+        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid || !GetFileInformationByHandleEx(h, 18, out var id, 24)
+                    || (id.Low == 0 && id.High == 0))
+                throw new IOException("保存先の識別情報を確認できません。");
+            return id.Volume.ToString("X16") + id.Low.ToString("X16") + id.High.ToString("X16") + FinalPath(h);
+        }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    $directory = [IO.DirectoryInfo]::new($Root)
+    if (-not $directory.Exists -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '保存先自体がリンクまたは確認不能です。'
+    }
+    $junction = $null
+    for ($parent = $directory.Parent; $parent; $parent = $parent.Parent) {
+        if (-not $parent.Exists) { throw '保存先の上位を確認できません。' }
+        if (-not ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $entry = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction Stop
+        if ($junction -or $entry.LinkType -cne 'Junction' -or $entry.LinkTarget -notmatch '^[A-Za-z]:\\') {
+            throw '保存先の上位に未対応のリンクがあります。'
+        }
+        $junction = $entry
+        foreach ($location in $entry.FullName,$entry.LinkTarget) {
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($location))
+            if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw '未対応のドライブです。' }
+        }
+        for ($target = [IO.DirectoryInfo]::new($entry.LinkTarget); $target; $target = $target.Parent) {
+            if (-not $target.Exists -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'リンク先に別のリンクがあるか確認不能です。'
+            }
+        }
+    }
+    $id = [MdhSearchPath]::RootId($Root)
+    if ($junction) {
+        $expected = [IO.Path]::Combine($junction.LinkTarget, [IO.Path]::GetRelativePath($junction.FullName,$Root))
+        if ($id -cne [MdhSearchPath]::RootId($expected)) { throw '上位リンクの解決先が一致しません。' }
+    }
+    return $id
+}
+
+# Display freshness only. Rebuild replaces active, Sync can change the same database.
+function Get-MdhGuiDbStamp([string]$Store) {
+    try {
+        $pointer = [IO.FileInfo]::new([IO.Path]::Combine($Store, 'active'))
+        if (-not $pointer.Exists -or $pointer.Length -ne 43 -or ($pointer.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $name = [IO.File]::ReadAllText($pointer.FullName)
+        if ($name -cnotmatch '\Adb-[a-f0-9]{32}\.sqlite\n\z') { return }
+        $db = [IO.FileInfo]::new([IO.Path]::Combine($Store, $name.TrimEnd()))
+        if (-not $db.Exists) { return }
+        $wal = [IO.FileInfo]::new($db.FullName + '-wal')
+        return "$($db.Name):$($db.LastWriteTimeUtc.Ticks):$($db.Length):$($wal.LastWriteTimeUtc.Ticks)"
+    }
+    catch { return $null }
+}
+
+function Format-MdhGuiAggregateWarnings($Messages) {
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $types = [ordered]@{}
+    $details = @(foreach ($message in $Messages) {
+        # Keep the complete path, line and original message in the comparison.
+        if (-not $seen.Add($message)) { continue }
+        $kind = ($message -replace '^.*?:\d+: ', '' -split ': ',2)[0]
+        if ($kind -match '^Completion date ') { $kind = 'Completion date mismatch' }
+        $types[$kind]++
+        $message
+    })
+    $labels = foreach ($key in $types.Keys) { "$key × $($types[$key])" }
+    @{ details=$details; summary="警告 $($details.Count) 件 " + ($labels -join ' / ') }
+}
+
 function Start-MdhGuiStreamRead($Reader) {
     return ,$Reader.ReadToEndAsync()
 }

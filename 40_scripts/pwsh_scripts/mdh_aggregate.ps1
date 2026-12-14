@@ -108,11 +108,11 @@ function Format-MdhAggregateDisplayPath {
 function Invoke-MdhAggregate {
     [CmdletBinding()]
     param([string]$Operation, [string[]]$Arguments = @(), [string]$WorkingDirectory,
-        [string]$ScopeLabel, [switch]$All)
+        [string]$ScopeLabel, [switch]$All, [switch]$Raw, $Context)
 
     $module = 'mdh_db.aggregate_cli'
     try {
-        $Context = Get-MdhConfigContext
+        if (-not $Raw) { $Context = Get-MdhConfigContext }
         $root = $Context.Root
         if (-not $root -or -not $Context.Config.paths.daily -or -not $Context.Config.paths.aggregate) {
             throw 'MDH を読み込んでから集約コマンドを実行してください。'
@@ -154,7 +154,11 @@ function Invoke-MdhAggregate {
         if ($Context.Config.todo) {
             $argumentsToSend += "--todo-file=$(Get-MdhTodoPath -Context $Context)"
         }
-        $result = Invoke-MdhDbProcess -Python $python -Module $module -Operation $Operation -Arguments $argumentsToSend
+        try { $result = Invoke-MdhDbProcess -Python $python -Module $module -Operation $Operation -Arguments $argumentsToSend }
+        catch {
+            if ($Raw) { $_.Exception.Data['MdhResponseLost'] = $true }
+            throw
+        }
     }
     catch {
         $global:LASTEXITCODE = 4
@@ -162,6 +166,7 @@ function Invoke-MdhAggregate {
         return
     }
 
+    if ($Raw) { return $result }
     $global:LASTEXITCODE = [int]$result.exit_code
     if ($Operation -in 'monthly', 'weekly') {
         if ($result.exit_code -eq 0) {

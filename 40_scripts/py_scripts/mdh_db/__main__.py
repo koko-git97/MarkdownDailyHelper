@@ -84,7 +84,7 @@ def _environment():
     if sys.version_info < (3, 10) or sqlite3.sqlite_version_info < (3, 35):
         raise RuntimeError("MDH DB requires Python 3.10+ and SQLite 3.35+")
     dependencies = {}
-    for name, required in (("markdown-it-py", "3.0.0"), ("mdurl", "0.1.2")):
+    for name, required in (("markdown-it-py", "4.3.0"), ("mdurl", "0.1.2")):
         try:
             installed = version(name)
         except PackageNotFoundError:
