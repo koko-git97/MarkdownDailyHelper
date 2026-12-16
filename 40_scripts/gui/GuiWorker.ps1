@@ -78,7 +78,7 @@ try {
         openAggregate = @('kind','name','period','configHash')
         searchOptions = @()
         search = @('query','scope','from','to','type','concept','includeStale','related'); openSearchResult = @('source','path','hash','line','searchRoot','rootId')
-        config = @(); daily = @('date','previous'); start = @('noOpen','skipDb'); todo = @()
+        config = @(); daily = @('date','previous'); start = @('noOpen','skipDb','profile','profileDetail'); todo = @()
         files = @('date'); lists = @('date'); links = @(); updateLinks = @(); openDaily = @('date'); openPrevious = @()
         openNote = @('name'); openTodo = @(); editLinks = @(); launchLink = @('index','name','target')
     }
@@ -91,7 +91,7 @@ try {
     foreach ($key in $inputData.Keys) {
         if ($key -cnotin $schema[$Operation]) { throw "不明な操作引数です: $key" }
         $value = $inputData[$key]
-        if ($key -cin 'noOpen', 'skipDb', 'previous', 'includeStale', 'related') {
+        if ($key -cin 'noOpen', 'skipDb', 'profile', 'profileDetail', 'previous', 'includeStale', 'related') {
             if ($value -isnot [bool]) { throw "真偽値を指定してください: $key" }
         } elseif ($key -cin 'index','line') {
             if ($value -isnot [long] -or $value -lt 0) { throw '登録番号が不正です。' }
@@ -234,7 +234,7 @@ try {
             $response = Invoke-MdhSearch -Options $options -Context $context
             foreach ($source in $roots.Keys) {
                 try {
-                    if ($rootIds[$source] -cne (Get-MdhGuiRootIdentity $roots[$source])) { $rootIds[$source] = 'unavailable' }
+                    if (-not [string]::Equals($rootIds[$source], (Get-MdhGuiRootIdentity $roots[$source]), [StringComparison]::Ordinal)) { $rootIds[$source] = 'unavailable' }
                 }
                 catch { $rootIds[$source] = 'unavailable' }
             }
@@ -274,9 +274,10 @@ try {
             $line = 0
             $stream = [IO.File]::OpenRead($path)
             try {
-                # RootId prefixes the resolved path with three 16-digit hexadecimal fields.
-                $expected = [IO.Path]::Combine($id.Substring(48), $relative)
-                if (-not [string]::Equals([MdhSearchPath]::FinalPath($stream.SafeFileHandle), $expected, [StringComparison]::Ordinal)) {
+                $resolved = $id.Split('|',2)[1]
+                $guid = $resolved.StartsWith('\\?\Volume{',[StringComparison]::OrdinalIgnoreCase)
+                $expected = [IO.Path]::Combine($resolved, $relative)
+                if (-not [string]::Equals([MdhSearchPath]::FinalPath($stream.SafeFileHandle,$guid), $expected, [StringComparison]::Ordinal)) {
                     throw '原文の実パスが保存先と一致しません。'
                 }
                 $buffer = [IO.MemoryStream]::new()
@@ -321,7 +322,9 @@ try {
         }
         start {
             $options = @{ NoOpen = [bool]$inputData.noOpen; SkipDb = [bool]$inputData.skipDb; Result = [ref]$save }
-            Invoke-MdhStartup @options -WarningVariable warnings 6>$null
+            $options.Profile = [bool]$inputData.profile
+            $options.ProfileDetail = [bool]$inputData.profileDetail
+            Invoke-MdhStartup @options -WarningVariable warnings -InformationVariable startupInfo 6>$null
             $result.data = $save
             $result.status = if ($save.Daily.Status -eq 'ERROR') { 'failure' }
                 elseif ('ERROR' -in @($save.Todo.Status,$save.Database.Status,$save.Open.Status)) { 'partial' }
@@ -339,6 +342,11 @@ try {
                     if ($null -ne $db.Failed) { "同期失敗 $($db.Failed) 件、不在 $($db.Missing) 件" }
                 } else { "DB: $($save.Database.Outcome)" }
                 "VS Code: $($save.Open.Status)"
+                if ($options.Profile -or $options.ProfileDetail) {
+                    $lines = @($startupInfo | ForEach-Object { $_.ToString() })
+                    $first = [Array]::LastIndexOf($lines, '[Performance Profile]')
+                    if ($first -ge 0) { $lines[$first..($lines.Count - 1)] }
+                }
             )
             $result.detail = $detailLines -join [Environment]::NewLine
         }

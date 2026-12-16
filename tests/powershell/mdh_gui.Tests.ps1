@@ -73,7 +73,7 @@ Describe 'MDH GUI worker' {
     It 'searches QuickNotes through Raw without modifying Markdown or the configuration' {
         if (-not $env:MDH_TEST_PYTHON_EXECUTABLE) { Set-TestInconclusive 'MDH_TEST_PYTHON_EXECUTABLE 未設定'; return }
         Copy-Item -LiteralPath (Join-Path $repository '40_scripts/py_scripts') -Destination $scripts -Recurse
-        $fixture.python = @{ executable = $env:MDH_TEST_PYTHON_EXECUTABLE }
+        $fixture.db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE }
         $fixture | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
         $note = Join-Path $root '00_QuickNotes/Search.md'
         [IO.File]::WriteAllText($note, "文字 needle 本文")
@@ -235,6 +235,71 @@ function Open-IfExist(`$Path, [switch]`$RequireCode, `$LineNumber) {
         finally { [IO.Directory]::Delete($aliasPath) }
     }
 
+    It 'checks GUID junctions and legacy directory identity for both sources' {
+        $parent = Join-Path $root 'physical'
+        $aliasPath = Join-Path $root 'volume'
+        $null = [IO.Directory]::CreateDirectory($parent)
+        $drive = [IO.Path]::GetPathRoot($parent)
+        $volume = (& mountvol.exe $drive /L).Trim()
+        $target = $volume + $parent.Substring($drive.Length)
+        & cmd.exe /d /c mklink /J $aliasPath $target | Out-Null
+        if ($LASTEXITCODE) { throw 'GUID junction creation failed' }
+        try {
+            (Get-Item -LiteralPath $aliasPath).LinkTarget | Should Match 'Volume\{'
+            # Simulate ERROR_INVALID_PARAMETER only. Keep real handles, ID lookup and paths.
+            $runner = Join-Path $scripts 'gui/GuiRunner.ps1'
+            $workerPath = Join-Path $scripts 'gui/GuiWorker.ps1'
+            $original = [IO.File]::ReadAllText($runner)
+            $legacy = $original.Replace('MdhSearchPath','MdhLegacyPath').Replace(
+                'if (GetFileInformationByHandleEx(h, 18, out var id, 24))',
+                'FileId id = default; if (h.IsInvalid)').Replace('Marshal.GetLastWin32Error()', '87')
+            [IO.File]::WriteAllText($runner,$legacy)
+            [IO.File]::WriteAllText($workerPath,[IO.File]::ReadAllText($workerPath).Replace('MdhSearchPath','MdhLegacyPath'))
+            Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh.ps1') -Value 'function Open-IfExist($Path,[switch]$RequireCode,$LineNumber) { if ($LineNumber -ne 1) { throw "wrong line" } }'
+            foreach ($source in 'daily','quicknotes') {
+                $real = Join-Path $parent $source
+                $logical = Join-Path $aliasPath $source
+                $null = [IO.Directory]::CreateDirectory($real)
+                $file = Join-Path $real 'sample.md'
+                [IO.File]::WriteAllText($file,'synthetic')
+                $fixture.paths[$source] = $logical
+                $fixture | ConvertTo-Json | Set-Content -LiteralPath $config
+                . ([scriptblock]::Create($original))
+                $modern = Get-MdhGuiRootIdentity $logical
+                $modern | Should Match '^id128:.*Volume\{'
+                . $runner
+                $id = Get-MdhGuiRootIdentity $logical
+                $id | Should Match '^legacy:.*Volume\{'
+                (Get-MdhGuiRootIdentity $logical) | Should Be $id
+                $options = @{source=$source;searchRoot=$logical;rootId=$id;path='sample.md';hash=(Get-FileHash $file).Hash.ToLowerInvariant();line=1}
+                $result = Invoke-TestGuiWorker openSearchResult $options
+                if ($result.status -ne 'success') { throw $result.detail }
+                $workerCode = [IO.File]::ReadAllText($workerPath)
+                try {
+                    [IO.File]::WriteAllText($workerPath,$workerCode.Replace(
+                        '[IO.Path]::Combine($resolved, $relative)', '[IO.Path]::Combine($resolved, "other", $relative)'))
+                    (Invoke-TestGuiWorker openSearchResult $options).detail | Should Match '実パス'
+                }
+                finally { [IO.File]::WriteAllText($workerPath,$workerCode) }
+                $options.rootId = $modern
+                (Invoke-TestGuiWorker openSearchResult $options).detail | Should Match '再検索'
+                $options.rootId = $id
+                [IO.Directory]::Move($real,"$real-old")
+                $null = [IO.Directory]::CreateDirectory($real)
+                [IO.File]::WriteAllText($file,'synthetic')
+                (Get-MdhGuiRootIdentity $logical) | Should Not Be $id
+                (Invoke-TestGuiWorker openSearchResult $options).detail | Should Match '再検索'
+            }
+            $noLookup = $legacy.Replace('MdhLegacyPath','MdhNoLookupPath').Replace('Index = index','Index = 0')
+            . ([scriptblock]::Create($noLookup))
+            { Get-MdhGuiRootIdentity $logical } | Should Throw '再確認'
+            $failed = $legacy.Replace('MdhLegacyPath','MdhFailedPath').Replace('!GetFileInformationByHandle(h, out var info)', '!GetFileInformationByHandle(h, out var info) || !h.IsInvalid')
+            . ([scriptblock]::Create($failed))
+            { Get-MdhGuiRootIdentity $logical } | Should Throw '属性'
+        }
+        finally { [IO.Directory]::Delete($aliasPath) }
+    }
+
     It 'rejects an unknown ancestor tag even when the link resolves locally' {
         $aliasPath = Join-Path $root 'unknown'
         $null = New-Item -ItemType Junction -Path $aliasPath -Target (Join-Path $root '01_Daily')
@@ -323,13 +388,16 @@ $before = Measure-WpfAssemblies
 . $Loader -RequireExisting
 $afterLoad = Measure-WpfAssemblies
 $warning = mdgui 3>&1
+$startupWarning = mdstart -Gui -NoOpen -SkipDb 3>&1
 @{ before = $before; afterLoad = $afterLoad; afterFailure = (Measure-WpfAssemblies)
-   warning = $warning.Message; version = (mdversion -Raw).version } | ConvertTo-Json -Compress
+   startupWarning = $startupWarning.Message; warning = $warning.Message; version = (mdversion -Raw).version } | ConvertTo-Json -Compress
 '@ | Set-Content -LiteralPath $probe -Encoding utf8
         $answer = & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $probe -Loader $loader | ConvertFrom-Json
         $LASTEXITCODE | Should Be 0
         $answer.afterLoad | Should Be $answer.before
         $answer.afterFailure | Should Be $answer.before
+        $answer.startupWarning | Should Match 'GUIファイルが見つかりません'
+        @(Get-ChildItem (Join-Path $root '01_Daily') -Recurse -File).Count | Should Be 0
         $answer.warning | Should Match 'GUIファイルが見つかりません'
         $answer.version | Should Match '^\d+\.\d+\.\d+'
     }
@@ -503,6 +571,98 @@ $result = @{
         { Receive-MdhGuiWorker $job } | Should Throw '出力パイプ'
     }
 
+    It 'creates and launches an isolated shortcut and never overwrites another item' {
+        $create = Join-Path $scripts 'gui/New-MdhShortcut.ps1'
+        $icon = Join-Path $scripts 'gui/mdh.ico'
+        $entry = Join-Path $scripts 'gui/GuiMain.ps1'
+        $link = Join-Path $root 'Markdown Daily Helper.lnk'
+        [IO.File]::WriteAllText($link,'unrelated')
+        { & $create -Destination $root } | Should Throw '上書き'
+        [IO.File]::ReadAllText($link) | Should Be 'unrelated'
+        [IO.File]::Move($link,"$link.saved")
+        (& $create -Destination $root) | Should Be $link
+        $shell = New-Object -ComObject WScript.Shell
+        $saved = $shell.CreateShortcut($link)
+        $saved.TargetPath | Should Be (Join-Path $PSHOME 'pwsh.exe')
+        $saved.WorkingDirectory | Should Be $root
+        $saved.IconLocation.Split(',')[0] | Should Be $icon
+        $saved.Arguments | Should Be ('-NoLogo -NoProfile -NonInteractive -Sta -WindowStyle Hidden -File "' + $entry + '" -RunStartup')
+        $before = (Get-FileHash -LiteralPath $link).Hash
+        { & $create -Destination $root } | Should Throw '上書き'
+        (Get-FileHash -LiteralPath $link).Hash | Should Be $before
+        [IO.File]::Move($link,"$link.previous")
+        (& $create -Destination $root) | Should Be $link
+        # Verify the shell handoff without opening an editor or synchronizing a database.
+        [IO.File]::WriteAllText($entry,@'
+param([switch]$RunStartup)
+[IO.File]::WriteAllText("$PSScriptRoot/received.txt","$RunStartup|$([Threading.Thread]::CurrentThread.GetApartmentState())")
+'@)
+        $receipt = Join-Path $scripts 'gui/received.txt'
+        Push-Location $TestDrive
+        try {
+            $shell.Run('"' + $link + '"',0,$true) | Should Be 0
+            [IO.File]::ReadAllText($receipt) | Should Be 'True|STA'
+        }
+        finally { Pop-Location }
+        Add-Type -AssemblyName PresentationCore
+        $frames = [Windows.Media.Imaging.BitmapDecoder]::Create([uri]$icon,'None','OnLoad').Frames
+        ($frames.PixelWidth -join ',') | Should Be '16,24,32,48,64,128,256'
+    }
+
+    It 'runs startup once after rendering, serializes lists and rejects a second GUI' {
+        $fixture.todo = @{ file = '{quicknotes}\00_TODO.md' }
+        $fixture | ConvertTo-Json | Set-Content -LiteralPath $config
+        $hash = (Get-FileHash -LiteralPath $config).Hash
+        $main = Join-Path $scripts 'gui/GuiMain.ps1'
+        # Isolate the mutex and instrument only the test copy. Exercise real WPF and Workers.
+        $code = [IO.File]::ReadAllText($main).Replace('MarkdownDailyHelper.Gui.',"MDH.Test.$([guid]::NewGuid()).")
+        $code = $code.Replace('$timer.Start()', @'
+[IO.File]::AppendAllText("$PSScriptRoot/events.txt", "$Operation|$script:listsInitialized|$($window.IsVisible)`n")
+        $timer.Start()
+'@)
+        $code = $code.Replace('[void]$window.ShowDialog()', @'
+$window.ShowInTaskbar = $false
+$window.Opacity = 0
+$window.Add_ContentRendered({
+    if ($script:repeated) { return }
+    if (-not $window.Icon) { [Environment]::Exit(8) }
+    $script:repeated = $true
+    if ($ProfileDetail -and $script:busy) {
+        & "$PSHOME/pwsh.exe" -NoProfile -Sta -File "$PSScriptRoot/GuiMain.ps1" -RunStartup -VerboseMode -NoOpen -SkipDb
+        [IO.File]::AppendAllText("$PSScriptRoot/events.txt","duplicate=$LASTEXITCODE`n")
+    }
+    $window.GetType().GetMethod('OnContentRendered',[Reflection.BindingFlags]'NonPublic,Instance').Invoke($window,@([EventArgs]::Empty))
+})
+$observer = [Windows.Threading.DispatcherTimer]::new()
+$observer.Interval = [TimeSpan]::FromMilliseconds(100)
+$observer.Add_Tick({
+    if ($startup.Elapsed.TotalSeconds -gt 90) { [Environment]::Exit(9) }
+    if ($script:repeated -and -not $script:busy) {
+        $observer.Stop()
+        [IO.File]::WriteAllText("$PSScriptRoot/result.txt",$ui.DetailText.Text)
+        $window.Close()
+    }
+})
+$observer.Start()
+[void]$window.ShowDialog()
+'@)
+        [IO.File]::WriteAllText($main,$code)
+        . (Join-Path $scripts 'pwsh_scripts/mdh_gui.ps1')
+        . (Join-Path $scripts 'pwsh_scripts/mdh_start.ps1')
+        $events = Join-Path $scripts 'gui/events.txt'
+        mdgui -Verbose
+        (Get-Content -LiteralPath $events -Raw).Trim() | Should Be 'lists|True|True'
+        @(Get-ChildItem (Join-Path $root '01_Daily') -Recurse -File).Count | Should Be 0
+        mdstart -Gui -NoOpen -SkipDb -ProfileDetail -Verbose
+        (Get-Content -LiteralPath $events) -join ',' | Should Be 'lists|True|True,start|True|True,duplicate=1,lists|True|True'
+        $detail = Get-Content -LiteralPath (Join-Path $scripts 'gui/result.txt') -Raw
+        $detail | Should Match 'Detailed Performance Profile'
+        $detail | Should Match 'VS Code: SKIP'
+        $detail | Should Match 'DB: Skip'
+        @(Get-ChildItem (Join-Path $root '01_Daily') -Recurse -Filter '*.md').Count | Should Be 1
+        (Get-FileHash -LiteralPath $config).Hash | Should Be $hash
+    }
+
     It 'reports intentional startup skips and preserves the requested arguments' {
         $fixture.todo = @{ file = '{quicknotes}\00_TODO.md' }
         $fixture | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
@@ -510,6 +670,8 @@ $result = @{
         $result.data.Daily.Status | Should Be 'OK'
         $result.data.Database.Status | Should Be 'SKIP'
         $result.data.Open.Status | Should Be 'SKIP'
+        $profiled = Invoke-TestGuiWorker start @{noOpen=$true;skipDb=$true;profileDetail=$true}
+        $profiled.detail | Should Match 'Detailed Performance Profile'
         (Invoke-TestGuiWorker start @{ skipDb = 'true' }).status | Should Be 'failure'
     }
 
@@ -810,18 +972,33 @@ Start-Sleep -Milliseconds 200
         foreach ($fn in $ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) {
             . ([scriptblock]::Create($fn.Extent.Text))
         }
-        $script:linkExpansion = @{}
+        $window.Resources.MergedDictionaries.Add([Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$scripts/gui/Styles.xaml")))
+        function Invoke-CategoryHeader($section) {
+            $window.UpdateLayout()
+            $toggle = $section.Template.FindName('HeaderSite',$section)
+            $toggle.IsEnabled | Should Be $true
+            $peer = [Windows.Automation.Peers.ToggleButtonAutomationPeer]::new($toggle)
+            ([Windows.Automation.Provider.IToggleProvider]$peer).Toggle()
+            $window.UpdateLayout()
+        }
+        $script:linkExpansion = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
         $script:linksStale = $false
         $window.Left=30; $window.Top=44; $window.Width=650; $window.Height=510
         try {
             $window.Show()
             $work = Get-MdhGuiWorkArea
             ($work.bounds.Width -gt 0) | Should Be $true
-            function Get-MdhGuiWorkArea { @{bounds=[Windows.Rect]::new(0,20,1200,800)} }
+            function Get-MdhGuiWorkArea { @{bounds=[Windows.Rect]::new(0,20,1200,1400)} }
             $result = @{operation='links';status='success';data=@(
                 @{Name='a';Category='Group';Target='a.md'},@{Name='b';Category='Group';Target='b.md'},
                 @{Name='c';Category='Other';Target='c.md';Issue='invalid'})}
             Set-MdhGuiListResult $result
+            $groups = $ui.LinkButtons.Children
+            $groups[0].IsExpanded | Should Be $false
+            Invoke-CategoryHeader $groups[1]
+            $groups[1].IsExpanded | Should Be $true
+            $groups[0].IsExpanded | Should Be $false
+            Invoke-CategoryHeader $groups[1]
             $ui.Compact.IsChecked=$true
             Set-MdhGuiMode
             $window.Left | Should Be 0
@@ -833,15 +1010,24 @@ Start-Sleep -Milliseconds 200
             $ui.LinkButtons.Children[0].IsExpanded | Should Be $false
             $ui.LinkButtons.Children[1].IsExpanded | Should Be $false
             $window.SizeToContent | Should Be 'Height'
-            $window.MaxHeight | Should Be 800
+            $window.MaxHeight | Should Be 1400
             $window.UpdateLayout()
             $short = $window.ActualHeight
-            $ui.LinkButtons.Children[0].IsExpanded=$true
-            $window.UpdateLayout()
+            Invoke-CategoryHeader $groups[0]
+            $groups[0].IsExpanded | Should Be $true
             ($window.ActualHeight -gt $short) | Should Be $true
-            $ui.LinkButtons.Children[0].Content.MinHeight = 1100
+            Invoke-CategoryHeader $groups[0]
+            $window.ActualHeight | Should Be $short
+            Invoke-CategoryHeader $groups[0]
+            Set-MdhGuiListResult $result
+            $groups[0].IsExpanded | Should Be $true
+            $groups[1].IsExpanded | Should Be $false
             $window.UpdateLayout()
-            ($window.ActualHeight -le 800) | Should Be $true
+            $groups[0].IsExpanded | Should Be $true
+            ($window.ActualHeight -gt $short) | Should Be $true
+            $ui.LinkButtons.Children[0].Content.MinHeight = 1700
+            $window.UpdateLayout()
+            ($window.ActualHeight -le 1400) | Should Be $true
             $ui.Compact.IsChecked=$false
             Set-MdhGuiMode
             $window.Width | Should Be 650

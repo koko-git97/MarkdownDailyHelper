@@ -1,4 +1,5 @@
-param([switch]$VerboseMode, [switch]$ProfileMode)
+param([switch]$VerboseMode, [switch]$ProfileMode, [switch]$RunStartup,
+      [switch]$NoOpen, [switch]$SkipDb, [switch]$StartupProfile, [switch]$ProfileDetail)
 
 $ErrorActionPreference = 'Stop'
 $startup = [Diagnostics.Stopwatch]::StartNew()
@@ -267,19 +268,14 @@ function Set-MdhGuiListResult($Result) {
             $heading = [Windows.Controls.TextBlock]::new()
             $heading.Text = $category
             $heading.FontWeight = 'SemiBold'
-            if ($ui.Compact.IsChecked) {
-                $section = [Windows.Controls.Expander]::new()
-                $section.Tag = $category
-                $section.Header = $heading
-                $section.Content = $panel
-                $section.IsExpanded = $script:linkExpansion.ContainsKey($category) -and $script:linkExpansion[$category]
-                $section.Add_Expanded({ param($sender) $script:linkExpansion[$sender.Tag] = $true })
-                $section.Add_Collapsed({ param($sender) $script:linkExpansion[$sender.Tag] = $false })
-                [void]$ui.LinkButtons.Children.Add($section)
-            } else {
-                [void]$ui.LinkButtons.Children.Add($heading)
-                [void]$ui.LinkButtons.Children.Add($panel)
-            }
+            $section = [Windows.Controls.Expander]::new()
+            $section.Tag = $category
+            $section.Header = $heading
+            $section.Content = $panel
+            $section.IsExpanded = $script:linkExpansion.ContainsKey($category) -and $script:linkExpansion[$category]
+            $section.Add_Expanded({ param($sender) $script:linkExpansion[$sender.Tag] = $true })
+            $section.Add_Collapsed({ param($sender) $script:linkExpansion[$sender.Tag] = $false })
+            [void]$ui.LinkButtons.Children.Add($section)
         }
         $button = [Windows.Controls.Button]::new()
         $button.Content = $entry.Name
@@ -933,6 +929,7 @@ try {
 
     . (Join-Path $PSScriptRoot 'GuiRunner.ps1')
     $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainWindow.xaml')))
+    $window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([uri](Join-Path $PSScriptRoot 'mdh.ico'))
     $styles = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Styles.xaml')))
     $window.Resources.MergedDictionaries.Add($styles)
     $ui = @{}
@@ -1137,11 +1134,25 @@ try {
                 [Globalization.CultureInfo]::InvariantCulture)
         }
     })
+    # Hold input and list requests until the first render. Consume the request
+    # before dispatch so a repeated render or launch failure cannot retry writes.
+    $script:listsInitialized = $false
+    if ($RunStartup) {
+        $window.IsEnabled = $false
+        $script:busy = $true
+    }
     $window.Add_ContentRendered({
-        if (-not $script:listsInitialized) {
-            $script:listsInitialized = $true
-            Set-MdhGuiPage Home
+        if ($script:listsInitialized) { return }
+        $script:listsInitialized = $true
+        if ($RunStartup) {
+            $script:busy = $false
+            Invoke-MdhGuiOperation start @{
+                noOpen = [bool]$NoOpen; skipDb = [bool]$SkipDb
+                profile = [bool]$StartupProfile; profileDetail = [bool]$ProfileDetail
+            }
+            $window.IsEnabled = $true
         }
+        Set-MdhGuiPage Home
     })
     $copySuccessTimer = [Windows.Threading.DispatcherTimer]::new()
     $copySuccessTimer.Interval = [TimeSpan]::FromSeconds(1.5)

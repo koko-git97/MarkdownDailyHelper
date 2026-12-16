@@ -203,6 +203,8 @@ Windowsでは、仮想・マップ済みドライブを通常のドライブ文�
 
 ```powershell
 mdstart
+mdstart -Gui
+mdstart -Gui -NoOpen -SkipDb
 mdstart -NoOpen
 mdstart -SkipDb
 mdstart -Profile
@@ -223,6 +225,12 @@ Statusが正常でDBが未初期化なら一度だけRebuildする。初期化�
 表示対象は `startup.open_files` の配列に設定する。既定は `{todo}`、`{previous_daily}`、`{today_daily}`。絶対パス、MDHルート基準の相対パス、`{quicknotes}\Projects\MDH.md` のように先頭にフォルダー参照を1個置いたパスを指定できる。不正な指定や存在しない対象は警告してスキップし、前回の日報がない場合は警告なしで省略する。設定の省略、空配列、`null` では表示要求を行わない。VS Code CLIに重複を除いた設定順で `--reuse-window` 付きの要求を送り、サマリーに表示要求件数を示す。[取扱説明書](03_daily-workflow.md#朝の作業を始める)
 
 ---
+
+### GUIからの統合起動
+
+`mdstart -Gui` は画面を表示してから、Homeの起動処理を一度実行します。日報とTODOを更新する場合があります。`-NoOpen` はファイル表示だけを、`-SkipDb` はDB処理だけを省略します。`-Profile` と `-ProfileDetail` の計測値は実行詳細で確認できます。`-Verbose` では画面を閉じるまで起動元を使用します。
+
+既にGUIが起動している場合は案内を表示して終了します。起動や処理が失敗しても自動再実行しません。結果不明時は日報・TODOを確認してから再実行してください。表示のみなら `mdgui`、従来のCLI操作には `mdstart` を使用します。
 
 ## 9. DB・検索コマンド
 
@@ -352,7 +360,7 @@ WindowsのClipboard履歴・クラウド同期と、貼り付け先アプリに�
 
 Full・Compact共通のヘッダーにある **Markdown Copy (mdcopy)** からも実行できます。コピー済みのMarkdownを変換し、成功時はそのまま貼り付けられます。
 
-WindowsのPowerShell 7.1以上とWPFを使います。MDHを読み込んだPowerShellで `mdgui` を実行すると、独立したデスクトップ画面が開きます。通常／コンパクト表示と最前面を手動で切り替えられます。FullのサイドバーでHome、Search、Knowledge、MDH Filesを切り替えます。Compactでは基本操作の下にQuickLinksが並び、最初は全Categoryが閉じています。開閉状態はGUI終了まで保持します。「Search →」「Knowledge →」「すべてのMDH Files →」からFullの各画面を開けます。
+WindowsのPowerShell 7.1以上とWPFを使います。MDHを読み込んだPowerShellで `mdgui` を実行すると、独立したデスクトップ画面が開きます。通常／コンパクト表示と最前面を手動で切り替えられます。FullのサイドバーでHome、Search、Knowledge、MDH Filesを切り替えます。Compactでは基本操作の下にQuickLinksが並びます。Full・CompactともにCategory見出しをクリックすると個別に開閉できます。最初は全Categoryが閉じています。開閉状態はGUI終了まで保持します。「Search →」「Knowledge →」「すべてのMDH Files →」からFullの各画面を開けます。
 
 Compactに切り替えると、現在のウィンドウ中心から近い側の作業領域端に寄ります。高さは表示内容に応じて作業領域の上限まで変わります。Fullに戻すと元の位置・サイズと通常表示／最大化の状態を復元します。作業領域に収まらない場合は位置やサイズを調整します。
 
@@ -375,7 +383,7 @@ Compactの「Search →」はFullの検索画面を開きます。検索対象�
 
 Dailyの一致行は索引時点の本文を表示し、本文が得られない場合は「一致語句のみ」と表示します。STALEの表示は現在の原文と異なる場合があります。見出し・一致行のダブルクリックや原文ボタンでVS Codeを開けます。読み取れた原文のハッシュが検索結果と異なる場合は、警告を表示して行番号なしで開きます。
 
-Daily・QuickNotesの保存先が検索時と異なる場合や、原文の実パスと内容を確認できない場合は起動しません。保存先が変わったときは再検索してください。保存先自体やその配下のリンクは使用できません。上位フォルダーのリンクは、固定NTFS上の単一のジャンクションで、リンク先もドライブ文字付きの固定NTFS上にあり、経路と保存先の同一性を確認できる場合に限り許可します。オンラインストレージの仮想ドライブは未検証です。未知のリンクや解決できない経路は拒否します。
+Daily・QuickNotesの保存先が検索時と異なる場合や、原文の実パスと内容を確認できない場合は起動しません。保存先が変わったときは再検索してください。保存先自体やその配下のリンクは使用できません。上位フォルダーのリンクは、ドライブ文字またはVolume GUIDを指す単一のジャンクションで、実パスと保存先の識別情報を確認できる場合に限り許可します。FileIdInfo非対応時は、ボリュームGUID形式の実パスと旧APIのファイルID・作成時刻を取得し、IDから同じフォルダーを開き直せる必要があります。オンラインストレージの仮想ドライブは未検証です。未知のリンクや解決できない経路は拒否します。
 
 `mdgui -Verbose`、`mdgui -Profile`、`mdgui -Verbose -Profile` では画面を閉じるまで起動元を使用し、診断をPowerShellに表示します。必要な場合は `Start-Transcript` で手動保存できます。通常起動は同じWindowsユーザーセッション内で1画面までです。
 

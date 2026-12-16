@@ -292,6 +292,8 @@ function Open-MdhStartupFiles {
 当日の日報・TODO・検索用DBを準備します。
 .DESCRIPTION
 Daily、TODO、DB の順に処理し、設定された項目を VS Code に表示要求します。前段の失敗に応じて後段を省略します。
+.PARAMETER Gui
+GUIの初回描画後に起動処理を一度実行します。
 .PARAMETER NoOpen
 VS Code への表示要求を省略します。
 .PARAMETER SkipDb
@@ -309,8 +311,13 @@ mdstart -Profile -NoOpen
 #>
 function mdstart {
     [CmdletBinding()]
-    param([switch]$NoOpen, [switch]$SkipDb, [switch]$Profile, [switch]$ProfileDetail)
+    param([switch]$NoOpen, [switch]$SkipDb, [switch]$Profile, [switch]$ProfileDetail, [switch]$Gui)
 
+    if ($Gui) {
+        Start-MdhGuiProcess -RunStartup -NoOpen:$NoOpen -SkipDb:$SkipDb -StartupProfile:$Profile -ProfileDetail:$ProfileDetail -Verbose:([bool]$PSBoundParameters['Verbose'])
+        return
+    }
+    [void]$PSBoundParameters.Remove('Gui')
     Invoke-MdhStartup @PSBoundParameters
 }
 

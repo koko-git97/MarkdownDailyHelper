@@ -47,7 +47,7 @@ mdhelp
 
 ### 既存環境を更新する
 
-既存のMDH本体、利用者データ、PowerShellプロファイルをバックアップします。公開アーカイブは別フォルダーに展開します。既存の本体パスを維持し、新版の製品スクリプト、`50_settings/CliPalette.json`、`install.ps1`、`VERSION`、ドキュメントを更新します。`50_settings/config.json`、日報、TODO、QuickNotesと既存の集約出力は保持してください。設定テンプレートや日報・ルーティンのテンプレートを利用者が変更している場合は、内容を比較して必要な変更を取り込んでください。
+既存のMDH本体、利用者データ、PowerShellプロファイルをバックアップします。公開アーカイブは別フォルダーに展開します。既存の本体パスを維持し、新版の製品スクリプト（専用アイコン `40_scripts/gui/mdh.ico` と `New-MdhShortcut.ps1` を含む `40_scripts` 全体）、`50_settings/CliPalette.json`、`install.ps1`、`VERSION`、ドキュメントを更新します。`50_settings/config.json`、日報、TODO、QuickNotesと既存の集約出力は保持してください。設定テンプレートや日報・ルーティンのテンプレートを利用者が変更している場合は、内容を比較して必要な変更を取り込んでください。
 
 既存の本体ルートで `.\install.ps1 -WhatIf` を実行し、設定とプロファイルの扱いを確認します。続けて `.\install.ps1` を実行し、新しいPowerShellセッションで `mdversion` を確認します。同じ本体パスとDB保存先を維持した場合、既存の索引状態は `md-db -Status` で確認できます。索引が利用できない場合は、Markdownを保持したまま `md-db -Rebuild` で再生成できます。
 
@@ -65,6 +65,20 @@ DB機能のランタイム条件は Windows、Python 3.10以上、SQLite 3.35以
 ## GUIを起動する
 
 MDHを読み込んだWindowsのPowerShell 7.1以上で `mdgui` を実行します。WPFを利用できるデスクトップセッションが必要です。GUIを使う前に通常の導入手順で設定と保存先を準備してください。GUIの起動や表示切り替えでは設定や日報を更新しません。
+
+### デスクトップから日報を準備する
+
+導入後、MDHのルートでPowerShell 7から次のコマンドを一度実行します。通常の導入・更新では作成されません。
+
+```powershell
+.\40_scripts\gui\New-MdhShortcut.ps1
+```
+
+デスクトップの **Markdown Daily Helper** を開くと、GUI初回表示後に `mdstart -Gui` と同じ処理が一度走ります。日報・TODOの更新、DB処理、設定したファイルの表示を伴います。起動済みの場合は再実行しません。表示だけが必要な場合は `mdgui` を使います。
+
+`-Destination` に既存フォルダーを指定すると作成先を変更できます。同名の項目は上書きしません。MDHやPowerShellを移動した場合は、以前のリンク先を確認して自分で作成したショートカットを別名に変更し、再作成してください。PowerShellのプロファイル登録は不要です。起動時のコンソールは非表示を指定しています。画面が開かない場合はMDHを読み込んで `mdgui -Verbose` で起動を診断し、日報とTODOの状態を確認してください。
+
+### 表示専用のショートカット
 
 プロファイルにMDHを登録済みなら、Windowsで手動作成するショートカットのリンク先を `pwsh.exe -Command "mdgui"` に設定できます。起動後はPowerShellを閉じてもGUIを使用できます。日常操作GUIの使い方は[コマンド一覧](04_commands.md#mdgui)を参照してください。
 

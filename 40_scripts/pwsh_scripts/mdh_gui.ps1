@@ -12,6 +12,14 @@ function mdgui {
     [CmdletBinding()]
     param([switch]$Profile)
 
+    Start-MdhGuiProcess @PSBoundParameters
+}
+
+function Start-MdhGuiProcess {
+    [CmdletBinding()]
+    param([switch]$Profile, [switch]$RunStartup, [switch]$NoOpen, [switch]$SkipDb,
+          [switch]$StartupProfile, [switch]$ProfileDetail)
+
     try {
         if (-not $IsWindows -or $PSVersionTable.PSVersion -lt [version]'7.1') {
             throw 'Windows の PowerShell 7.1 以上を使用してください。'
@@ -20,6 +28,13 @@ function mdgui {
         $pwsh = Join-Path $PSHOME 'pwsh.exe'
         if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw 'GUIファイルが見つかりません。' }
         $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-Sta', '-File', $entry)
+        if ($RunStartup) {
+            $arguments += '-RunStartup'
+            if ($NoOpen) { $arguments += '-NoOpen' }
+            if ($SkipDb) { $arguments += '-SkipDb' }
+            if ($StartupProfile) { $arguments += '-StartupProfile' }
+            if ($ProfileDetail) { $arguments += '-ProfileDetail' }
+        }
         $verboseMode = [bool]$PSBoundParameters['Verbose']
         if ($verboseMode -or $Profile) {
             if ($verboseMode) { $arguments += '-VerboseMode' }

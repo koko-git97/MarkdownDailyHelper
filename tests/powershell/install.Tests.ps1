@@ -102,6 +102,14 @@ Describe 'MDH installer' {
         }
     }
 
+    It 'requires the GUI icon before creating config or registering the profile' {
+        [IO.File]::Move((Join-Path $root '40_scripts/gui/mdh.ico'), (Join-Path $root 'missing.ico'))
+        $failure = try { & $installer; '' } catch { $_.Exception.Message }
+        $failure | Should Match 'mdh.ico'
+        Test-Path -LiteralPath $config | Should Be $false
+        Test-Path -LiteralPath $profileFile | Should Be $false
+    }
+
     It 'stops before writes for invalid configuration and missing scripts' {
         [IO.File]::WriteAllText($config, '{broken')
         $failure = try { & $installer; '' } catch { $_.Exception.Message }
