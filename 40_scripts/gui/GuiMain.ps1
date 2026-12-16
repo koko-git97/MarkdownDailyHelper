@@ -19,7 +19,34 @@ $script:linksStale = $false
 $script:linkExpansion = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
 $script:displayCache = @{}
 $script:displayConfigPath = Join-Path $PSScriptRoot '../../50_settings/config.json'
+if ($IsWindows) {
+    try {
+        if (-not ('Mdh.Native.Taskbar' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
 
+namespace Mdh.Native {
+    public static class Taskbar {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern int SetCurrentProcessExplicitAppUserModelID(
+            string appID);
+    }
+}
+'@
+        }
+
+        $result = [Mdh.Native.Taskbar]::SetCurrentProcessExplicitAppUserModelID(
+            'MarkdownDailyHelper.Gui'
+        )
+
+        if ($result -ne 0) {
+            Write-Verbose "AppUserModelID設定失敗: $result"
+        }
+    }
+    catch {
+        Write-Verbose "AppUserModelID設定失敗: $_"
+    }
+}
 function Sync-MdhGuiDisplayCache {
     if (-not $script:displayCache.Count) { return }
     try {

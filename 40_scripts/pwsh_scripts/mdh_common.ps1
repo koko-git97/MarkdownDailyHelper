@@ -332,7 +332,7 @@ function Open-IfExist {
             if ($IsWindows -and [IO.Path]::GetExtension($code.Source) -in '.cmd', '.bat') {
                 $start = [Diagnostics.ProcessStartInfo]::new()
                 $start.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-                $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window {0}%MDH_START_PATHS%"' -f $gotoOption
+                $start.Arguments = '/d /v:off /s /c ""%MDH_START_CODE%" --reuse-window {0}%MDH_START_PATHS% 2>NUL"' -f $gotoOption
                 $start.UseShellExecute = $false
                 $start.RedirectStandardOutput = $true
                 $start.Environment['MDH_START_CODE'] = $code.Source
