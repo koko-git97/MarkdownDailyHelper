@@ -28,8 +28,62 @@ $shortcut.Arguments = '-NoLogo -NoProfile -NonInteractive -Sta -WindowStyle Hidd
 $shortcut.WorkingDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $shortcut.IconLocation = "$icon,0"
 $shortcut.Description = '日報とTODOを準備してMarkdown Daily Helperを使う'
+# WScript.Shell does not expose System.AppUserModel.ID. Set it on the temporary
+# link so the Shell can associate its icon and arguments with the GUI process.
+if (-not ('Mdh.Native.ShortcutIdentity' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+namespace Mdh.Native {
+    public static class ShortcutIdentity {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        class ShellLink {}
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropertyKey { public Guid format; public uint id; }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        struct PropVariant {
+            [FieldOffset(0)] public ushort type;
+            [FieldOffset(8)] public IntPtr text;
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPropertyStore {
+            void GetCount(out uint count);
+            void GetAt(uint index, out PropertyKey key);
+            void GetValue(ref PropertyKey key, out PropVariant value);
+            void SetValue(ref PropertyKey key, ref PropVariant value);
+            void Commit();
+        }
+
+        public static void Set(string path, string appId) {
+            var link = new ShellLink();
+            var value = new PropVariant { type = (ushort)VarEnum.VT_LPWSTR,
+                                          text = Marshal.StringToCoTaskMemUni(appId) };
+            try {
+                var file = (IPersistFile)link;
+                file.Load(path, 2); // STGM_READWRITE
+                var key = new PropertyKey {
+                    format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), id = 5
+                };
+                ((IPropertyStore)link).SetValue(ref key, ref value);
+                file.Save(path, true);
+            } finally {
+                Marshal.FreeCoTaskMem(value.text);
+                Marshal.ReleaseComObject(link);
+            }
+        }
+    }
+}
+'@
+}
 $shortcut.Save()
 try {
+    [Mdh.Native.ShortcutIdentity]::Set($temp, 'MarkdownDailyHelper.Gui')
     [IO.File]::Move($temp,$link)
 }
 catch {

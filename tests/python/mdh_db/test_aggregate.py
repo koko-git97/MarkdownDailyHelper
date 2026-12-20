@@ -854,6 +854,73 @@ class AggregateTests(unittest.TestCase):
                        check=True, capture_output=True)
         self.addCleanup(lambda: alias.rmdir() if os.path.lexists(alias) else None)
 
+    def config_junction(self):
+        install = self.root / "install"
+        settings = install / "50_settings"
+        settings.mkdir(parents=True)
+        alias = self.root / "alias"
+        self.junction(alias, volume_alias(install))
+        self.config = alias / "50_settings" / "config.json"
+        self.set_concepts({})
+        module = patch("mdh_db.aggregate_cli.__file__", str(install / "40_scripts/py_scripts/mdh_db/aggregate_cli.py"))
+        module.start()
+        self.addCleanup(module.stop)
+        return settings / "config.json"
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows GUID junctions")
+    def test_config_guid_registration_and_knowledge_reload(self):
+        from mdh_db.aggregate_cli import _knowledge
+        actual = self.config_junction()
+        self.assertTrue(self.command("reverse", "--concept=Alpha", "--register")[1]["registered"])
+        for edit in (dict(kind="category", action="add", name="Group"),
+                     dict(kind="concept", action="edit", old="Alpha", origin="未分類",
+                          category="Group", name="Beta", keywords=["first"])):
+            request = json.dumps(dict(kind="save", edit=json.dumps(edit)))
+            args = Mock(config=self.config, expected_config_hash=sha256(actual.read_bytes()).hexdigest(),
+                        request=request)
+            report = {}
+            _knowledge(args, report)
+            self.assertEqual(report["hash"], sha256(actual.read_bytes()).hexdigest())
+        data = json.loads(actual.read_bytes())
+        self.assertEqual(data["categories"]["Group"]["concepts"]["Beta"]["keywords"], ["first"])
+        self.assertEqual(data["daily"], {"keep": True})
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows GUID junctions")
+    def test_config_rejects_nested_and_foreign_junctions(self):
+        actual = self.config_junction()
+        before = actual.read_bytes()
+        other = self.root / "other"
+        other.mkdir()
+        self.junction(other / "50_settings", actual.parent)
+        foreign = self.root / "foreign"
+        self.junction(foreign, actual.parents[1])
+        with patch("mdh_db.aggregate_cli.__file__", str(other / "40_scripts/py_scripts/mdh_db/aggregate_cli.py")):
+            for root in (other, foreign):
+                self.config = root / "50_settings/config.json"
+                with self.assertRaises(ValueError):
+                    self.command("reverse", "--concept=Beta", "--register")
+                self.assertEqual(actual.read_bytes(), before)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows GUID junctions")
+    def test_config_retarget_after_flush(self):
+        actual = self.config_junction()
+        before = actual.read_bytes()
+        other = self.root / "other/50_settings/config.json"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(before)
+        alias = self.config.parents[1]
+        flush = os.fsync
+
+        def retarget(fd):
+            flush(fd)
+            alias.rmdir()
+            self.junction(alias, volume_alias(other.parents[1]))
+
+        with patch.object(os, "fsync", side_effect=retarget), self.assertRaises(AggregateError):
+            self.command("reverse", "--concept=Beta", "--register")
+        self.assertEqual((actual.read_bytes(), other.read_bytes()), (before, before))
+        self.assertFalse(list(actual.parent.glob(".mdh-*.tmp")))
+
     @unittest.skipUnless(os.name == "nt", "requires Windows GUID paths")
     def test_guid_spelling_and_missing_ancestor_identity(self):
         import stat

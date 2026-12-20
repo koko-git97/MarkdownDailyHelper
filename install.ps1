@@ -6,6 +6,7 @@ $root = $PSScriptRoot
 $beginMarker = '# >>> MDH managed >>>'
 $endMarker = '# <<< MDH managed <<<'
 $changes = [Collections.Generic.List[string]]::new()
+$setupPaths=$null
 $stage = '前提確認'
 
 function Get-FileStamp([string]$Path) {
@@ -18,38 +19,28 @@ function Get-FileStamp([string]$Path) {
 }
 
 function Assert-NoReparsePoint([string]$Path) {
-    $entry = [IO.Path]::GetFullPath($Path)
-    while ($entry) {
-        try {
-            $attributes = [IO.File]::GetAttributes($entry)
-            if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw "ReparsePoint を経由するパスは手動で確認してください: $entry"
-            }
-            if ($entry -ne $Path -and -not ($attributes -band [IO.FileAttributes]::Directory)) {
-                throw "親パスがディレクトリではありません: $entry"
-            }
-        }
-        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
-            # Continue checking existing ancestors of a missing destination.
-        }
-        $entry = [IO.Path]::GetDirectoryName($entry)
-    }
+    $null=$setupPaths.Resolve($root)
+    $null=$setupPaths.Resolve($Path)
 }
 
 function Publish-NewFile([string]$Path, [byte[]]$Bytes) {
     Assert-NoReparsePoint $Path
     $pending = Join-Path (Split-Path -Parent $Path) ([guid]::NewGuid().ToString() + '.tmp')
     try {
+        Assert-NoReparsePoint $pending
         $staging = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
         try {
+            Assert-NoReparsePoint $pending
             $staging.Write($Bytes, 0, $Bytes.Length)
             $staging.Flush($true)
         }
         finally { $staging.Dispose() }
         Assert-NoReparsePoint $Path
+        Assert-NoReparsePoint $pending
         [IO.File]::Move($pending, $Path)
     }
     finally {
+        Assert-NoReparsePoint $pending
         if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
     }
 }
@@ -188,12 +179,14 @@ function Register-Profile([string]$Path, $Plan) {
         $length = $snapshot.Bytes.Length
         $stream.Position = $length
         try {
+            Assert-NoReparsePoint $Path
             $stream.Write($bytes, $length, $bytes.Length - $length)
             $stream.Flush($true)
         }
         catch {
             $failure = $_.Exception.Message
             try {
+                Assert-NoReparsePoint $Path
                 $stream.SetLength($length)
                 $stream.Flush($true)
             }
@@ -210,8 +203,25 @@ try {
     if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSVersion -lt [version]'7.1') {
         throw 'Windows の PowerShell 7.1 以上 (pwsh) を使用してください。'
     }
+# Validate the fixed internal chain before executing the shared validator.
+foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_scripts\mdh_setup_path.ps1') {
+    $entry=Get-Item -LiteralPath (Join-Path $PSScriptRoot $relative) -Force -ErrorAction Stop
+    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint -or $entry.LinkType) {
+        throw "未許可の内部リンク: $relative"
+    }
+}
+
+    . "$root/40_scripts/pwsh_scripts/mdh_setup_path.ps1"
+    $setupPaths=[MdhSetupPaths]::new()
+    $null=$setupPaths.Resolve($root,$true)
     $scripts = Join-Path $root '40_scripts/pwsh_scripts'
     $loader = Join-Path $scripts 'mdh.ps1'
+    foreach ($dir in '40_scripts/pwsh_scripts','40_scripts/gui') {
+        Assert-NoReparsePoint (Join-Path $root $dir)
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $dir) -Filter '*.ps1') {
+            Assert-NoReparsePoint $file.FullName
+        }
+    }
     foreach ($name in @('mdh', 'mdh_common', 'mdh_init', 'mdh_daily', 'mdh_todo',
             'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
         if (-not (Test-Path -LiteralPath (Join-Path $scripts "$name.ps1") -PathType Leaf)) {
@@ -238,10 +248,12 @@ try {
             throw "必須ファイルがありません: $relative"
         }
     }
+    Assert-NoReparsePoint $inputPath
     $inputStamp = Get-FileStamp $inputPath
     $config = Read-MdhConfiguration -MDHRoot $root -MDHConfig $inputPath
     $directoryPaths = @($config.paths.daily, $config.paths.quicknotes, $config.paths.aggregate)
     $missingDirectories = @($directoryPaths | Select-Object -Unique | Where-Object {
+        Assert-NoReparsePoint $_
         if (Test-Path -LiteralPath $_ -PathType Container) { return $false }
         if ((Test-Path -LiteralPath $_) -or
             -not $_.StartsWith(($root.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase)) {
@@ -342,6 +354,7 @@ mdversion -Raw | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "MDHを読み込めませんでした (終了コード $LASTEXITCODE)。" }
     Write-Host 'ロード検証: 公開コマンドを確認しました。'
 
+    $null=$setupPaths.Resolve($root)
     $stage = 'プロファイル登録'
     $currentPlan = Get-RegistrationPlan
     if ($currentPlan.Target.Stamp -ne $plan.Target.Stamp -or $currentPlan.HostStamp -ne $plan.HostStamp -or
@@ -368,3 +381,4 @@ catch {
     $status = if ($changes.Count) { '一部適用' } else { '要修正で停止' }
     throw "${status}: $stage。$($_.Exception.Message) 内容を確認し、install.ps1 -WhatIf で再診断してください。"
 }
+finally { if ($setupPaths) { $setupPaths.Dispose() } }

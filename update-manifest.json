@@ -1,0 +1,285 @@
+{
+  "schemaVersion": 1,
+  "product": "MarkdownDailyHelper",
+  "version": "4.0.0-alpha.5",
+  "supportedFrom": [
+    "4.0.0-alpha.4"
+  ],
+  "files": [
+    {
+      "path": "30_docs/README.md",
+      "sha256": "da6cf433421d8cd5e11845e60388d889a6837f4db8032eb61c46c637a2cc49cc",
+      "policy": "replace"
+    },
+    {
+      "path": "30_docs/user/01_getting-started.md",
+      "sha256": "ecfd9d5b46f0169624f5f6a495b9d24389127f7c91ac7963ac2a37d19402aab6",
+      "policy": "replace"
+    },
+    {
+      "path": "30_docs/user/02_configuration.md",
+      "sha256": "0f2159b139eb817b3b4f77e63586b7c2ef0f80ea7eba440c29439f8d0f4ae442",
+      "policy": "replace"
+    },
+    {
+      "path": "30_docs/user/03_daily-workflow.md",
+      "sha256": "2964a59b536d03461c9c1df75bf2a3be91c813ce8bf12e7675d3ac2e8a41f933",
+      "policy": "replace"
+    },
+    {
+      "path": "30_docs/user/04_commands.md",
+      "sha256": "2b67c670654199ae397460502ad8bd596332c5d8ccf003fc2271111b3c20fa8d",
+      "policy": "replace"
+    },
+    {
+      "path": "30_docs/user/05_troubleshooting.md",
+      "sha256": "1c7384d5eb960bf6cf10d8fc3c43cb07cf611f9cb38232fa075fa2d5d2df0db9",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/GuiMain.ps1",
+      "sha256": "79f5eef067fb32a4f59bace565ecb69e5384259002667b27c19edf98bdb12118",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/GuiRunner.ps1",
+      "sha256": "8af46a6024f0eb3f2ff4f1a1c45e567c7f2613a933c02a062b360de8cc5fd1e0",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/GuiWorker.ps1",
+      "sha256": "a9d91ddb2c17a86078b8d9f8ca7e7c031da7f9fe90bd74785df2e645d70ab1c7",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/MainWindow.xaml",
+      "sha256": "9d27f3797aa3fc15db281caca039c426b00a5aeb9075437ed38cf89e6049755f",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/New-MdhShortcut.ps1",
+      "sha256": "8e9913294e36305e4118537d9b079ed1bf011b9854a1c38f12c2afaf5de4fa47",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/Styles.xaml",
+      "sha256": "fcaa2ace8c369f8e723e2f6874b47caeafa0f19f5f7bbc8be4d2ca7060bc5b34",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/gui/mdh.ico",
+      "sha256": "fd58936554ea6e1bc044c2ee3a9f0aff837042d68eef3886b0263d1b74d5c856",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh.ps1",
+      "sha256": "2069df02dff18d25dff3d75f0600e188ac09e4460a57b5b766146ab9f306704e",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_aggregate.ps1",
+      "sha256": "3bd55ae760024295f35b8d9ff3eefc1796322f8804651d38bd09a6256c5e7452",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_clipboard.ps1",
+      "sha256": "d528c4a91a97bc52d9fcc836a4825d9f52055f35c3152fd83b28379e55818c0c",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_common.ps1",
+      "sha256": "eb284710699eaf6f0088788c4fb2db613099843fd373e9c17e41584fd4e7ee05",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_daily.ps1",
+      "sha256": "d3d0bd54c158c2959018305163b27eeb83710ffb505ceb5df53a918f0436b49a",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_db.ps1",
+      "sha256": "bd7fcf80c57e53c5a2b2ffbc3fdf506f9ef53fb950f4db9a18669c9cc56d2335",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_gui.ps1",
+      "sha256": "0909abe440564b60bdd6fc54a1aa0645cf3a396f231251b6b15a1444fd25c993",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_init.ps1",
+      "sha256": "98d848997ecaa641ece913abbd897a704528e134758132ba0ed1385c0096506c",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_management.ps1",
+      "sha256": "246a684ab01fce51c21533dece5ad10af924af62244c7e1807f6b870b3fdfdfc",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_open.ps1",
+      "sha256": "5da77f9bb059985ff90abf3861c0c4409c8e529d5c76e66fe5b6c64e5acb2b58",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_quicklinks.ps1",
+      "sha256": "d3479dfb15696ab7ef8d72e13f74f3db73c688576981104ddc2fa4b4a0ee79f5",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_setup_path.ps1",
+      "sha256": "3e24012ba3951ee92cefd0edc9d49b084efbeee8c8ebcdbf8868705ac60afac2",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_start.ps1",
+      "sha256": "d32babbf8fcc66f85a8f073f239c1c7506037dd211814afe8a9bdbc2f9e5115b",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_todo.ps1",
+      "sha256": "517dec8fb271ab2394f37a6aa87ccaa3c6bbcfb6df72c2ccf91880bd4966133d",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_clipboard.py",
+      "sha256": "df1724fdc091d7df5e5ddfa544bccf88052da12a5f498584b23ab13fff693843",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/__init__.py",
+      "sha256": "aa7e2066760f93ec8d58db4c60ddeb66fe80e6603e26416a4d63e5dd81da3e73",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/__main__.py",
+      "sha256": "569cbf7b068490559bb6bd3e25dd81e36e8659ddd8aa68559d0425b77dc4b973",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/aggregate.py",
+      "sha256": "e4787f4453fde291da15b7a683ee0fc2f67392d76292ac9ae81b76d04b715abc",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/aggregate_cli.py",
+      "sha256": "5636ec75f00be05b1c66855c68888282a48babd62eb86cdd14b933d4e33459dc",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/aggregate_markdown.py",
+      "sha256": "c116b2619533d2df5a1484c25705bbbc626d529658f4208dc01e2a108f5ead0e",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/aggregate_output.py",
+      "sha256": "7aca0ec0316a78c4997351f6f0bb772ed6d131d8feb07ee3acf15b9ff2abb85c",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/generation.py",
+      "sha256": "4d2ed6d640c021acda776e1ea82b3288d87c9276eea69897d1876aef7b50ae10",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/management_cli.py",
+      "sha256": "a8822b241e29e203632dfd8cd59d25693ed59ba536ca3474e446f16576cecd9c",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/parser.py",
+      "sha256": "65f6ffc2912a3ac5a5b00f074720555eae38cd401a374cf33499a8737266c4ef",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/period.py",
+      "sha256": "f17598302386df305b81db92f9f2badac7ff23c951b9506a0d13e012da27d0de",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/period_markdown.py",
+      "sha256": "ed8701e4bfca4251f3b7e9c2ac0b6a974a4ceb44b449093afe5a07c2c7aa0732",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/quicknotes_search.py",
+      "sha256": "67b77924cdeb9f6e96654c5dd9762e6a84e0879e9b89e2f6c673b010f25155f2",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/related.py",
+      "sha256": "4373ee5b186836752e434d8cc3bf322d79efe2f15fb79a8ec861cde286f18b81",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/requirements.txt",
+      "sha256": "2099ad81ff77ab1b14b1c6bdcdaad9dce72fbfc9c12189dce37d5fd8cfa4130c",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/schema.sql",
+      "sha256": "3058bc6aa04b65fb3e06b451fd2ad02e0c1b253a38ae01534b3491004bd0c817",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/search.py",
+      "sha256": "5d721f58816ae618856e9e4bc2aa05d5e92e019a211e983681b047752719de53",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/storage.py",
+      "sha256": "270b4dcafe5c149a51a60b57849cbd311102f462921fa310fa34474a232ea0e1",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/sync.py",
+      "sha256": "64cb1409f388d1af5d1610ef0a4c7d7eb385bf575f4c7d104ce7a1f0671de374",
+      "policy": "replace"
+    },
+    {
+      "path": "50_settings/CliPalette.json",
+      "sha256": "eb155a221593c589238af940a5cc8a2cf56507a7a18fe7b08a326e30530c5531",
+      "policy": "replace"
+    },
+    {
+      "path": "50_settings/config.template.json",
+      "sha256": "7cc3d253fe7dad954feabf42fca7f511771c3904998ffe1010a3946612be2535",
+      "policy": "create-if-missing"
+    },
+    {
+      "path": "50_settings/templates/DailyTemplate.md",
+      "sha256": "add6c256ace83b94cedd4c5396e0b0195941e5206e40c2e37f4595ded34c619e",
+      "policy": "create-if-missing"
+    },
+    {
+      "path": "50_settings/templates/TodoRoutine.md",
+      "sha256": "cccec6175f8177cf2f2f7f8d8bb3fc9ab53d89fc2ed707246855eb646f6feec6",
+      "policy": "create-if-missing"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "bd6e70fccd6d854b22fd917a417f77378520177537a51dc6c04a4993431f5162",
+      "policy": "replace"
+    },
+    {
+      "path": "README.md",
+      "sha256": "8176a0541b4595a0a3f40ba576da2eb4d21b02017f648dbce9ec88b726b687da",
+      "policy": "replace"
+    },
+    {
+      "path": "VERSION",
+      "sha256": "94c2e590fa77bfe5c199c4113746ede3c0eeb0a0ad74bf71c6148b123073887c",
+      "policy": "replace"
+    },
+    {
+      "path": "install.ps1",
+      "sha256": "3cb0b79dfe50f5f1845952e29abab6cdd6038d47ce9436dcc7125cca09c98380",
+      "policy": "replace"
+    },
+    {
+      "path": "update.ps1",
+      "sha256": "557af19c0db8ab3ec84d4176e03ff76061fbd7f5fcdf102665b171994e96ac03",
+      "policy": "replace"
+    }
+  ]
+}

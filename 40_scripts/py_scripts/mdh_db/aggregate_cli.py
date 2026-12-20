@@ -27,6 +27,32 @@ def _config_hash(value):
     return value.lower()
 
 
+def _config_directory(path):
+    """Bind the installed Config before reading. Custom CLI paths keep strict validation."""
+    from .aggregate_output import OutputDirectory, _location
+
+    root = path.parent.parent
+    if path != root / "50_settings" / "config.json":
+        return None
+    directory = OutputDirectory(path.parent, root)
+    if _location(directory.physical.parent) != _location(Path(__file__).parents[3]):
+        return None
+    return directory
+
+
+def _publish_config(path, content, snapshot, directory):
+    from .aggregate_output import publish
+
+    if directory is None:
+        return publish(path, content, expected=snapshot)
+
+    target = directory.physical / path.name
+    if path != directory.logical / "config.json":
+        raise ConfigChanged("Configuration path changed before saving")
+    # publish validates the physical file itself, including normalized Volume GUID paths.
+    return publish(target, content, expected=snapshot, validate=directory.check)
+
+
 def _config_snapshot(path, expected_hash):
     data = path.read_bytes()
     if expected_hash is not None and sha256(data).hexdigest() != expected_hash:
@@ -203,6 +229,7 @@ def _execute(args, report, issues):
     if reverse and args.category is not None and not args.register:
         raise InputError("--category requires --register")
     try:
+        directory = _config_directory(args.config) if reverse and args.register else None
         snapshot = _config_snapshot(args.config, args.expected_config_hash)
         config_text = snapshot.decode("utf-8-sig")
         config = decode_config(config_text)
@@ -229,7 +256,7 @@ def _execute(args, report, issues):
             content = insert_concept(config_text, config, requested.name, category).encode("utf-8")
             if snapshot.startswith(b"\xef\xbb\xbf"):
                 content = b"\xef\xbb\xbf" + content
-            publish(args.config, content, expected=snapshot)
+            _publish_config(args.config, content, snapshot, directory)
             snapshot = content
             report["registered"] = True
     else:
@@ -311,23 +338,23 @@ def _knowledge(args, report):
 
     if not args.expected_config_hash:
         raise InputError("Config snapshot required")
-    snapshot = _config_snapshot(args.config, args.expected_config_hash)
-    config = decode_config(snapshot.decode("utf-8-sig"))
-    concepts = read_concepts(config)
     request = json.loads(args.request)
     if not isinstance(request, dict):
         raise InputError("Invalid knowledge request")
     kind = request.get("kind")
+    directory = _config_directory(args.config) if kind == "save" else None
+    snapshot = _config_snapshot(args.config, args.expected_config_hash)
+    config = decode_config(snapshot.decode("utf-8-sig"))
+    concepts = read_concepts(config)
     if kind == "save":
         from .aggregate import edit_knowledge
-        from .aggregate_output import publish
         change = json.loads(request["edit"])
         if not isinstance(change, dict):
             raise InputError("Invalid edit")
         content = edit_knowledge(snapshot.decode("utf-8-sig"), change)
         raw = content.encode("utf-8-sig" if snapshot.startswith(b"\xef\xbb\xbf") else "utf-8")
         config = decode_config(content)
-        report["changed"] = publish(args.config, raw, expected=snapshot)
+        report["changed"] = _publish_config(args.config, raw, snapshot, directory)
         report["hash"] = sha256(raw).hexdigest()
         kind = "catalog"
     if kind == "catalog":

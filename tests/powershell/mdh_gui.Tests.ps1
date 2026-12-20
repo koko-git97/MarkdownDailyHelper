@@ -583,6 +583,9 @@ $result = @{
         (& $create -Destination $root) | Should Be $link
         $shell = New-Object -ComObject WScript.Shell
         $saved = $shell.CreateShortcut($link)
+        $folder = (New-Object -ComObject Shell.Application).NameSpace($root)
+        $item = $folder.ParseName([IO.Path]::GetFileName($link))
+        $item.ExtendedProperty('System.AppUserModel.ID') | Should BeExactly 'MarkdownDailyHelper.Gui'
         $saved.TargetPath | Should Be (Join-Path $PSHOME 'pwsh.exe')
         $saved.WorkingDirectory | Should Be $root
         $saved.IconLocation.Split(',')[0] | Should Be $icon
