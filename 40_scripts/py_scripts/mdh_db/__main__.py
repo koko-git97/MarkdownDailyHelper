@@ -84,14 +84,17 @@ def _environment():
     if sys.version_info < (3, 10) or sqlite3.sqlite_version_info < (3, 35):
         raise RuntimeError("MDH DB requires Python 3.10+ and SQLite 3.35+")
     dependencies = {}
+    failures = []
     for name, required in (("markdown-it-py", "4.3.0"), ("mdurl", "0.1.2")):
         try:
             installed = version(name)
         except PackageNotFoundError:
             installed = None
         if installed != required:
-            raise RuntimeError(f"{name}=={required} is required; see mdh_db/requirements.txt (found: {installed})")
+            failures.append(f"{name}=={required} is required; see mdh_db/requirements.txt (found: {installed})")
         dependencies[name] = installed
+    if failures:
+        raise RuntimeError("; ".join(failures))
     import markdown_it  # Verify that the distribution is actually importable.
     import mdurl
 

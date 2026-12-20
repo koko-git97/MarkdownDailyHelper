@@ -189,7 +189,7 @@ Describe 'MDH management commands' {
     }
 
     It 'lists only the documented public commands and delegates help and completion' {
-        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch', 'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy', 'mdgui'
+        $names = 'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch', 'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy', 'mdgui', 'mddoctor'
         $list = mdhelp 6>&1 | Out-String
         foreach ($name in $names) {
             $list | Should Match ([regex]::Escape($name))

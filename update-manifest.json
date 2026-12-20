@@ -1,9 +1,14 @@
 {
   "schemaVersion": 1,
   "product": "MarkdownDailyHelper",
-  "version": "4.0.0-alpha.5",
+  "version": "4.0.0",
   "supportedFrom": [
-    "4.0.0-alpha.4"
+    "3.0.0",
+    "4.0.0-alpha.1",
+    "4.0.0-alpha.2",
+    "4.0.0-alpha.3",
+    "4.0.0-alpha.4",
+    "4.0.0-alpha.5"
   ],
   "files": [
     {
@@ -13,7 +18,7 @@
     },
     {
       "path": "30_docs/user/01_getting-started.md",
-      "sha256": "ecfd9d5b46f0169624f5f6a495b9d24389127f7c91ac7963ac2a37d19402aab6",
+      "sha256": "d5220325a1d4f88eb8209e076884ca14122f814ad4eb72de26069dabd42a9964",
       "policy": "replace"
     },
     {
@@ -28,12 +33,12 @@
     },
     {
       "path": "30_docs/user/04_commands.md",
-      "sha256": "2b67c670654199ae397460502ad8bd596332c5d8ccf003fc2271111b3c20fa8d",
+      "sha256": "ab695a909727d6607579c2c350616409280d2c1980bcfe4ceaaa30d684118f2f",
       "policy": "replace"
     },
     {
       "path": "30_docs/user/05_troubleshooting.md",
-      "sha256": "1c7384d5eb960bf6cf10d8fc3c43cb07cf611f9cb38232fa075fa2d5d2df0db9",
+      "sha256": "795ed88a06109b29c685415d8f1fd0d111680198f6718f56b7bb0de18f0a9624",
       "policy": "replace"
     },
     {
@@ -73,7 +78,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh.ps1",
-      "sha256": "2069df02dff18d25dff3d75f0600e188ac09e4460a57b5b766146ab9f306704e",
+      "sha256": "a500369f91634935bfd1c43fe28f3923c9b5da924f91577178c156cce25a14e5",
       "policy": "replace"
     },
     {
@@ -88,7 +93,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_common.ps1",
-      "sha256": "eb284710699eaf6f0088788c4fb2db613099843fd373e9c17e41584fd4e7ee05",
+      "sha256": "1576ead9e8851967f5ba0c3f42600d18533d2cbe5472bbc2e2c829549fb0017c",
       "policy": "replace"
     },
     {
@@ -98,7 +103,12 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_db.ps1",
-      "sha256": "bd7fcf80c57e53c5a2b2ffbc3fdf506f9ef53fb950f4db9a18669c9cc56d2335",
+      "sha256": "f6a38fc6b426cddccd0574c2038714fc2243e6466acc2ead80e8e7eae33422fd",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/pwsh_scripts/mdh_diagnostics.ps1",
+      "sha256": "415f56e9ad11f1baedd36b6c79a03fb2e640430615ff0d117bd4cf7941ff9732",
       "policy": "replace"
     },
     {
@@ -128,7 +138,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_setup_path.ps1",
-      "sha256": "3e24012ba3951ee92cefd0edc9d49b084efbeee8c8ebcdbf8868705ac60afac2",
+      "sha256": "95700e36d59fe9c0c67a69aca9aed9a4552116525e72365f46b1e388c9dd7c61",
       "policy": "replace"
     },
     {
@@ -153,7 +163,7 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/__main__.py",
-      "sha256": "569cbf7b068490559bb6bd3e25dd81e36e8659ddd8aa68559d0425b77dc4b973",
+      "sha256": "7ac6131c4031fac55bea195fe3a04cf895d6b11baeabe560bcb31eacd94a118c",
       "policy": "replace"
     },
     {
@@ -253,7 +263,7 @@
     },
     {
       "path": "50_settings/templates/TodoRoutine.md",
-      "sha256": "cccec6175f8177cf2f2f7f8d8bb3fc9ab53d89fc2ed707246855eb646f6feec6",
+      "sha256": "3e84c659b67259d044990a1d4bdcf34d732149342af5d357b68ed0713423a14e",
       "policy": "create-if-missing"
     },
     {
@@ -263,22 +273,27 @@
     },
     {
       "path": "README.md",
-      "sha256": "8176a0541b4595a0a3f40ba576da2eb4d21b02017f648dbce9ec88b726b687da",
+      "sha256": "872ab5672ea66c1d161f335dba6f87048e4dc8d7371a5444d62dcc6e8fb01d8b",
       "policy": "replace"
     },
     {
       "path": "VERSION",
-      "sha256": "94c2e590fa77bfe5c199c4113746ede3c0eeb0a0ad74bf71c6148b123073887c",
+      "sha256": "e1d49c569ae09b2ede16e2d83820a3809b35eb6c44c13ba9b5330598d6b8f43c",
+      "policy": "replace"
+    },
+    {
+      "path": "diagnose.ps1",
+      "sha256": "420e13495411eae65d3b175fbc2d5ea67f6ae9c6db483d1f1b87ab40dc404f6f",
       "policy": "replace"
     },
     {
       "path": "install.ps1",
-      "sha256": "3cb0b79dfe50f5f1845952e29abab6cdd6038d47ce9436dcc7125cca09c98380",
+      "sha256": "72076a9f63fc53c365166067b095135a568f5331665c01fdd89c87c3eef209cb",
       "policy": "replace"
     },
     {
       "path": "update.ps1",
-      "sha256": "557af19c0db8ab3ec84d4176e03ff76061fbd7f5fcdf102665b171994e96ac03",
+      "sha256": "462e101eff259b00360b40720fb2a34531d3c0d282af1f2e6c5aaa88585f37a6",
       "policy": "replace"
     }
   ]

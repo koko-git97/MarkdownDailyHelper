@@ -11,9 +11,16 @@ public sealed class MdhSetupPaths : IDisposable {
     [StructLayout(LayoutKind.Sequential)]
     struct FileId { public ulong Volume, Low, High; }
 
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
-    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+    [DllImport("kernel32.dll", EntryPoint="CreateFileW", CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileNative(string path, uint access, uint share,
         IntPtr security, uint creation, uint flags, IntPtr template);
+    // Validated absolute paths can exceed MAX_PATH once backup names are appended.
+    // Keep logical paths unchanged; only the native open uses extended syntax.
+    static SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template) {
+        string native = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : @"\\?\" + path;
+        return CreateFileNative(native, access, share, security, creation, flags, template);
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct LegacyInfo {
         public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh,

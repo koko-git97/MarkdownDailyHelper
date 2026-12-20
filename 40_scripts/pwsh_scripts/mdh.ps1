@@ -58,6 +58,7 @@ Remove-Variable MDHConfig, MDHConfigTemplate, configExisted, displayArgs
 . (Join-Path $PSScriptRoot "mdh_open.ps1")
 . (Join-Path $PSScriptRoot "mdh_clipboard.ps1")
 . (Join-Path $PSScriptRoot "mdh_db.ps1")
+. (Join-Path $PSScriptRoot "mdh_diagnostics.ps1")
 . (Join-Path $PSScriptRoot "mdh_start.ps1")
 . (Join-Path $PSScriptRoot "mdh_aggregate.ps1")
 . (Join-Path $PSScriptRoot "mdh_management.ps1")

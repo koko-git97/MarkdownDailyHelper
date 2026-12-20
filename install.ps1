@@ -223,13 +223,14 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
         }
     }
     foreach ($name in @('mdh', 'mdh_common', 'mdh_init', 'mdh_daily', 'mdh_todo',
-            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
+            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_diagnostics', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
         if (-not (Test-Path -LiteralPath (Join-Path $scripts "$name.ps1") -PathType Leaf)) {
             throw "必須スクリプトがありません: $name.ps1"
         }
     }
     . (Join-Path $scripts 'mdh_init.ps1')
     . (Join-Path $scripts 'mdh_db.ps1')
+    . (Join-Path $scripts 'mdh_diagnostics.ps1')
 
     $configPath = Join-Path $root '50_settings/config.json'
     Assert-NoReparsePoint $configPath
@@ -264,6 +265,9 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
     })
 
     $stage = '環境診断'
+    $wpf = Get-MdhWpfDiagnostic
+    if ($wpf.State -eq '正常') { Write-Host "WPF: [$($wpf.State)] $($wpf.Detail)" }
+    else { Write-Warning "WPF: [$($wpf.State)] $($wpf.Detail)" }
     try {
         $settings = @{ Root = $root; Python = $null }
         if ($null -ne $config.db.python -and $config.db.python -isnot [string]) {
@@ -283,9 +287,9 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
             Write-Host 'Pythonの起動・バージョン・依存関係の確認は通常実行時に行います。'
         }
         else {
-            $python = Resolve-MdhDbPython -Settings $settings -SkipWindowsAppsAlias -IncludeEnvironment
-            Write-Host "Python: $($python.Path) (Python $($python.Environment.python), SQLite $($python.Environment.sqlite))"
-            Write-Host 'Python依存: 製品の requirements.txt と一致しています。'
+            $pythonDiagnostic = Get-MdhPythonDiagnostic $settings
+            if ($pythonDiagnostic.State -eq '正常') { Write-Host "Python: [正常] $($pythonDiagnostic.Detail)" }
+            else { Write-Warning "Python: [$($pythonDiagnostic.State)] $($pythonDiagnostic.Detail) mdstart では -SkipDb を使用できます。" }
         }
     }
     catch {

@@ -4,8 +4,9 @@ param([Parameter(Mandatory)][string]$Target)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Windows NTFS が必要です。' }
 $source = $PSScriptRoot
-# Reviewed alpha.4 managed paths. New package entries alone never authorize overwrite.
-$alpha4 = @'
+# Reviewed published paths: common files and version-specific additions.
+$supportedFrom = '3.0.0','4.0.0-alpha.1','4.0.0-alpha.2','4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5'
+$managedCommon = @'
 30_docs/README.md
 30_docs/user/01_getting-started.md
 30_docs/user/02_configuration.md
@@ -14,14 +15,17 @@ $alpha4 = @'
 30_docs/user/05_troubleshooting.md
 40_scripts/pwsh_scripts/mdh.ps1
 40_scripts/pwsh_scripts/mdh_aggregate.ps1
+40_scripts/pwsh_scripts/mdh_clipboard.ps1
 40_scripts/pwsh_scripts/mdh_common.ps1
 40_scripts/pwsh_scripts/mdh_daily.ps1
 40_scripts/pwsh_scripts/mdh_db.ps1
 40_scripts/pwsh_scripts/mdh_init.ps1
+40_scripts/pwsh_scripts/mdh_management.ps1
 40_scripts/pwsh_scripts/mdh_open.ps1
 40_scripts/pwsh_scripts/mdh_quicklinks.ps1
 40_scripts/pwsh_scripts/mdh_start.ps1
 40_scripts/pwsh_scripts/mdh_todo.ps1
+40_scripts/py_scripts/mdh_clipboard.py
 40_scripts/py_scripts/mdh_db/__init__.py
 40_scripts/py_scripts/mdh_db/__main__.py
 40_scripts/py_scripts/mdh_db/aggregate.py
@@ -29,7 +33,10 @@ $alpha4 = @'
 40_scripts/py_scripts/mdh_db/aggregate_markdown.py
 40_scripts/py_scripts/mdh_db/aggregate_output.py
 40_scripts/py_scripts/mdh_db/generation.py
+40_scripts/py_scripts/mdh_db/management_cli.py
 40_scripts/py_scripts/mdh_db/parser.py
+40_scripts/py_scripts/mdh_db/period.py
+40_scripts/py_scripts/mdh_db/period_markdown.py
 40_scripts/py_scripts/mdh_db/quicknotes_search.py
 40_scripts/py_scripts/mdh_db/related.py
 40_scripts/py_scripts/mdh_db/requirements.txt
@@ -43,26 +50,40 @@ $alpha4 = @'
 50_settings/templates/TodoRoutine.md
 LICENSE
 README.md
-install.ps1
-40_scripts/pwsh_scripts/mdh_management.ps1
-40_scripts/py_scripts/mdh_db/management_cli.py
 VERSION
-40_scripts/py_scripts/mdh_db/period.py
-40_scripts/py_scripts/mdh_db/period_markdown.py
-40_scripts/pwsh_scripts/mdh_clipboard.ps1
-40_scripts/py_scripts/mdh_clipboard.py
-40_scripts/pwsh_scripts/mdh_gui.ps1
-40_scripts/gui/MainWindow.xaml
-40_scripts/gui/Styles.xaml
+install.ps1
+'@ -split '\r?\n'
+$managedGui = @'
 40_scripts/gui/GuiMain.ps1
 40_scripts/gui/GuiRunner.ps1
 40_scripts/gui/GuiWorker.ps1
-40_scripts/gui/mdh.ico
+40_scripts/gui/MainWindow.xaml
+40_scripts/gui/Styles.xaml
+40_scripts/pwsh_scripts/mdh_gui.ps1
+'@ -split '\r?\n'
+$managedShortcuts = @'
 40_scripts/gui/New-MdhShortcut.ps1
+40_scripts/gui/mdh.ico
+'@ -split '\r?\n'
+$managedUpdater = @'
+40_scripts/pwsh_scripts/mdh_setup_path.ps1
+update-manifest.json
+update.ps1
 '@ -split '\r?\n'
 $templates = '50_settings/config.template.json','50_settings/templates/DailyTemplate.md','50_settings/templates/TodoRoutine.md'
 $manifestName = 'update-manifest.json'
-$allowed = $alpha4 + 'update.ps1' + '40_scripts/pwsh_scripts/mdh_setup_path.ps1'
+# Distribution permission is independent of overwrite permission for the installed version.
+$allowed = $managedCommon + $managedGui + $managedShortcuts +
+    'update.ps1' + '40_scripts/pwsh_scripts/mdh_setup_path.ps1' +
+    'diagnose.ps1' + '40_scripts/pwsh_scripts/mdh_diagnostics.ps1'
+function Get-ManagedPaths([string]$Version) {
+    Require ($Version -cin $supportedFrom) "未対応版 $Version"
+    $files = $managedCommon
+    if ($Version -cne '3.0.0') { $files += $managedGui }
+    if ($Version -cin '4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5') { $files += $managedShortcuts }
+    if ($Version -ceq '4.0.0-alpha.5') { $files += $managedUpdater }
+    return $files
+}
 function Require($condition, $reason) {
     if (!$condition) { throw "更新停止: $reason" }
 }
@@ -112,7 +133,10 @@ function ReadPackage {
     $m=ConvertFrom-Json -InputObject $raw
     Fields $m @('schemaVersion','product','version','supportedFrom','files')
     Require ($m.schemaVersion -is [long] -and $m.schemaVersion -eq 1 -and $m.product -is [string] -and $m.product -ceq 'MarkdownDailyHelper') '製品識別'
-    Require ($m.supportedFrom -is [array] -and $m.supportedFrom.Count -eq 1 -and $m.supportedFrom[0] -is [string] -and $m.supportedFrom[0] -ceq '4.0.0-alpha.4') 'supportedFrom'
+    Require ($m.supportedFrom -is [array] -and $m.supportedFrom.Count -eq $supportedFrom.Count) 'supportedFrom'
+    for ($i=0; $i -lt $supportedFrom.Count; $i++) {
+        Require ($m.supportedFrom[$i] -is [string] -and $m.supportedFrom[$i] -ceq $supportedFrom[$i]) 'supportedFrom'
+    }
     Require ($m.files -is [array] -and $m.files.Count -eq $allowed.Count) 'ファイル数'
     $seen=@{}
     foreach ($f in $m.files) {
@@ -193,6 +217,7 @@ function Plan {
     $old=[IO.File]::ReadAllText("$root\VERSION").Trim()
     $same=$old -ceq $package.version
     Require ($same -or ($old -cin $package.supportedFrom -and [semver]$package.version -gt [semver]$old)) "未対応版 $old"
+    $oldManaged = if (!$same) { @(Get-ManagedPaths $old) } else { @() }
     $physicalProtected=foreach ($p in $protected) { $paths.Resolve($p,$false,$true) }
     $physicalStore=$paths.Resolve($store)
     $required=1MB
@@ -209,7 +234,7 @@ function Plan {
         $before=Stamp $dest
         $physicalDest=$paths.Resolve($dest)
         foreach ($p in $physicalProtected) { Require (!(Overlap $physicalDest $p) -and !(Overlap $physicalStore $p)) "保存先衝突 $p" }
-        if (!$same -and $before -ne '-') { Require ($name -cin $alpha4) "独自ファイル $name" }
+        if (!$same -and $before -ne '-') { Require ($name -cin $oldManaged) "独自ファイル $name" }
         if ($before -eq $f.sha256) { continue }
         if ($before -ne '-' -and $f.policy -eq 'create-if-missing') {
             Write-Warning "既存維持。必要な変更は手動比較してください: $name"
