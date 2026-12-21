@@ -129,8 +129,10 @@ function Invoke-MdhDbProcess {
 }
 
 function Resolve-MdhDbPython {
-    param($Settings, [string]$Module = 'mdh_db', [switch]$SkipWindowsAppsAlias, [switch]$IncludeEnvironment)
+    param($Settings, [string]$Module = 'mdh_db', [switch]$SkipWindowsAppsAlias, [switch]$IncludeEnvironment, [ref]$FailureDetails)
 
+    $attempts = [Collections.Generic.List[object]]::new()
+    if ($FailureDetails) { $FailureDetails.Value = $attempts }
     if ($Settings.Python) {
         $candidates = @($Settings.Python)
     }
@@ -159,9 +161,12 @@ function Resolve-MdhDbPython {
                 }
                 return $candidate
             }
+            $attempts.Add([pscustomobject]@{ Path = $candidate; Message = ($probe.diagnostics.message -join '; ')
+                DependencyFailure = ($probe.exit_code -eq 3 -and ($probe.diagnostics.message -join ' ') -match 'requirements.txt|No module named') })
             "$candidate : $($probe.diagnostics.message -join '; ')"
         }
         catch {
+            $attempts.Add([pscustomobject]@{ Path = $candidate; Message = $_.Exception.Message; DependencyFailure = $false })
             "$candidate : $($_.Exception.Message)"
         }
     }

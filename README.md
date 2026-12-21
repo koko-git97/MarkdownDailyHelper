@@ -4,7 +4,18 @@
 MDHは、Windows向けのMarkdownベースの日報・TODO・知識管理ツールです。
 日々の記録を残すだけでなく、蓄積した情報を検索し、必要な形に再構成して活用することを目指しています。
 
-## v4.0.0-alpha.5 の変更点
+## v4.0.0
+
+Windows / PowerShell 7.1以上向けに、CLIとWPF GUIによる日報・TODO・検索・集約・Knowledge管理を提供します。
+
+- 公開v3.0.0、v4.0.0-alpha.1〜alpha.5からのオフライン更新、WhatIf、製品ファイルのバックアップ・復旧に対応します。
+- `mddoctor` と `pwsh -NoProfile -File .\diagnose.ps1` で、実行環境・Config・保存先・DBを読み取り専用で診断できます。
+- Markdownを唯一の正本として保持し、DBは再生成可能な索引として扱います。更新ではConfig・既存テンプレート・利用者ファイルを保護します。
+- GUIのFull/Compact、検索、集約、Knowledge・設定管理、`mdstart -Gui`、専用ショートカットを利用できます。
+
+配布区分と受入状況はGitHub Releaseを確認してください。QA用Pre-releaseは正式公開前の受入候補です。オンライン・仮想ドライブは確認済み条件に限定し、任意のオンラインドライブ・ネットワーク環境を保証しません。更新前には利用者データをバックアップし、[導入・更新](30_docs/user/01_getting-started.md)、[診断と復旧](30_docs/user/05_troubleshooting.md)を確認してください。
+
+## v4.0.0-alpha.5 の変更点（公開当時）
 
 ### Added
 
@@ -22,7 +33,7 @@ MDHは、Windows向けのMarkdownベースの日報・TODO・知識管理ツー�
 ### Known limitations
 
 - 開発中のプレリリースです。安定版はv3.0.0です。
-- Box Drive実環境での受入試験は未完了です。
+- オンラインドライブ実環境での受入試験は未完了です。
 - 任意の仮想ドライブやネットワークドライブの動作は保証しません。
 - Installer・UpdaterでのVolume GUIDの直接指定には対応していません。
 - Updaterの確認済み更新元は公開v4.0.0-alpha.4です。
@@ -49,7 +60,7 @@ Windows向けの試用版です。安定版は v3.0.0 です。更新前に日�
 - 保存先識別で、旧Windows APIによるディレクトリ識別のフォールバックを追加しました。
 - Full・Compact双方で、QuickLinksのCategoryを個別に開閉できます。
 
-既知の制約: 一部のオンライン・仮想ドライブ環境は実環境未検証です。すべての仮想ドライブへの対応は保証しません。これはalpha版であり、安定版はv3.0.0です。
+既知の制約: 一部のオンライン・仮想ドライブ環境は実環境未検証です。すべての仮想ドライブへの対応は保証しません。alpha.3公開当時の安定版はv3.0.0でした。
 
 [導入・更新と最初の検索](30_docs/user/01_getting-started.md#最初の検索)
 
