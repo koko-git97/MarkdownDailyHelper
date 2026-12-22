@@ -2,6 +2,10 @@
 
 編集するファイルは `50_settings/config.json` です。初回のひな形は [config.template.json](../../50_settings/config.template.json) にあります。既存の個人設定は、ひな形の更新時にもそのまま残ります。WindowsパスをJSON文字列に書く場合は、例のように逆斜線を二重にします。
 
+## 本体とデータの配置
+
+本体・Installer・Updaterの正式保証はローカルFixed／NTFSです。`paths.daily`、`paths.quicknotes`、`paths.aggregate` 等のデータ保存先は本体の配置条件と区別し、既存の対応範囲を維持します。オンラインドライブ上の保存先を使う場合も、既存の経路・同一性検証、権限、同期競合時の停止等の条件は変わりません。データ保存先を変更するために本体を移設する必要はありません。DBは従来どおりローカルへ置き、実データの一括移行は行いません。
+
 ## 個人設定を整える
 
 初回読み込み時、`50_settings/config.json` がなければ `50_settings/config.template.json` から作成されます。この JSON は個人設定で、Git 管理対象外です。

@@ -11,9 +11,16 @@ public sealed class MdhSetupPaths : IDisposable {
     [StructLayout(LayoutKind.Sequential)]
     struct FileId { public ulong Volume, Low, High; }
 
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
-    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+    [DllImport("kernel32.dll", EntryPoint="CreateFileW", CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileNative(string path, uint access, uint share,
         IntPtr security, uint creation, uint flags, IntPtr template);
+    // Validated absolute paths can exceed MAX_PATH once backup names are appended.
+    // Keep logical paths unchanged; only the native open uses extended syntax.
+    static SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template) {
+        string native = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : @"\\?\" + path;
+        return CreateFileNative(native, access, share, security, creation, flags, template);
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct LegacyInfo {
         public uint Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh,
@@ -66,6 +73,47 @@ public sealed class MdhSetupPaths : IDisposable {
                 throw new IOException("保存先をファイルIDで再確認できません。");
         }
         return key + "|" + resolved;
+    }
+
+    readonly bool profileCloud;
+    public MdhSetupPaths() : this(false) { }
+    public MdhSetupPaths(bool profileCloudDirectories) { profileCloud = profileCloudDirectories; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct AttributeTag { public uint Attributes, Tag; }
+    [DllImport("kernel32.dll", EntryPoint="GetFileInformationByHandleEx")]
+    static extern bool GetAttributeTag(SafeFileHandle h, int kind, out AttributeTag info, uint size);
+    public static bool IsCloudDirectory(uint attributes, uint tag) {
+        return (attributes & 0x410) == 0x410 && (tag & 0xffff0fff) == 0x9000001a;
+    }
+    static AttributeTag Metadata(SafeFileHandle h, string path) {
+        Confirm(!h.IsInvalid,path);
+        Confirm(GetAttributeTag(h,9,out var info,8),path);
+        return info;
+    }
+    readonly System.Collections.Generic.Dictionary<string,uint> cloudTags =
+        new System.Collections.Generic.Dictionary<string,uint>(Same);
+    string HoldCloud(string path, FileAttributes attributes, string actual) {
+        // Metadata-only opens; never read placeholder data or enumerate its children.
+        const uint flags = DirectoryFlag | NoFollow | 0x00100000;
+        using (var current=CreateFileW(path,0x80,3,IntPtr.Zero,3,flags,IntPtr.Zero)) {
+            var info=Metadata(current,path);
+            Confirm(IsCloudDirectory(info.Attributes,info.Tag) && info.Attributes==(uint)attributes,path);
+            string key=Key(current,true);
+            Confirm(Same.Equals(FinalPath(current,true),actual),path);
+            if (!pins.TryGetValue(path,out var held)) {
+                held=CreateFileW(path,0x80,3,IntPtr.Zero,3,flags,IntPtr.Zero);
+                pins.Add(path,held); ids.Add(path,key); cloudTags.Add(path,info.Tag);
+            }
+            var pinned=Metadata(held,path);
+            Confirm(cloudTags.ContainsKey(path) && cloudTags[path]==info.Tag &&
+                pinned.Tag==info.Tag && pinned.Attributes==info.Attributes && Key(held,true)==key && ids[path]==key,path);
+            using (var followed=CreateFileW(path,0x80,3,IntPtr.Zero,3,DirectoryFlag|0x00100000,IntPtr.Zero)) {
+                var operated=Metadata(followed,path);
+                Confirm(operated.Attributes==info.Attributes && operated.Tag==info.Tag &&
+                    Key(followed,true)==key && Same.Equals(FinalPath(followed,true),actual),path);
+            }
+            return actual;
+        }
     }
 
     const uint DirectoryFlag = 0x02000000, NoFollow = 0x00200000;
@@ -147,6 +195,16 @@ public sealed class MdhSetupPaths : IDisposable {
                 continue;
             }
             if ((attr & FileAttributes.ReparsePoint)!=0) {
+                if (profileCloud && !register && !target && (attr & FileAttributes.Directory)!=0) {
+                    using (var probe=CreateFileW(cursor,0x80,3,IntPtr.Zero,3,DirectoryFlag|NoFollow|0x00100000,IntPtr.Zero)) {
+                        var info=Metadata(probe,cursor);
+                        Confirm(info.Attributes==(uint)attr,cursor);
+                        if (IsCloudDirectory(info.Attributes,info.Tag)) {
+                            actual=HoldCloud(cursor,attr,actual);
+                            continue;
+                        }
+                    }
+                }
                 if (target || crossed || Same.Equals(cursor,path) || (!register && !mounts.ContainsKey(cursor)))
                     throw new IOException("未許可のリンク ReparsePoint: "+cursor);
                 crossed=true;
@@ -159,6 +217,7 @@ public sealed class MdhSetupPaths : IDisposable {
                         && Key(followed,false)==ids[dest],cursor);
                 }
             } else if ((attr & FileAttributes.Directory)!=0) {
+                Confirm(!cloudTags.ContainsKey(cursor),cursor);
                 Confirm(Same.Equals(Hold(cursor,false),actual),cursor);
             } else {
                 Confirm(!register && !target && Same.Equals(cursor,path) && !pins.ContainsKey(cursor),cursor);

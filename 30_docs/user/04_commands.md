@@ -1,5 +1,9 @@
 # MDH コマンド仕様書
 
+## mddoctor / diagnose.ps1
+
+`mddoctor [-Raw]` は環境・Config・保存先・DBの読み取り専用診断です。未導入時は `pwsh -NoProfile -File .\diagnose.ps1 [-Raw]` を使います。状態は正常・未設定・利用不可・異常、`$LASTEXITCODE` は全項目正常で0、要確認で1です。RawはCheck・State・Detailの配列です。作成・修復・Sync・Rebuild・pip導入を行いません。保存先は存在確認のみ、Configは共通設定のみを検証します。詳細は[導入ガイド](01_getting-started.md#読み取り専用の環境診断)を参照してください。
+
 ## 1. 対象
 
 この文書は、`40_scripts/pwsh_scripts` が定義する利用者向け関数を記録する。`mdh.ps1` をドットソースして PowerShell セッションに読み込む。使用前の設定・テンプレート準備は[取扱説明書](01_getting-started.md)を参照。
@@ -48,6 +52,7 @@ Get-Help md-db -Full
 | `mdlist` | 実装済み | 有効設定、Concept、Typeを読み取り専用で確認 |
 | `mdhelp` | 実装済み | MDH公開コマンドの一覧と標準ヘルプを表示 |
 | `md-db` | 実装済み | 検索用DBの状態確認・同期・再構築 |
+| `mddoctor` | 実装済み | 環境・設定・保存先・DBの読み取り専用診断 |
 | `mdsearch` | 実装済み | Dailyの索引とQuickNotesのMarkdownを読み取り専用で検索 |
 
 ここで「実装済み」は現行の読み込みスクリプトに関数が定義されていることを示す。PowerShell セッション内に別ソースから同名コマンドが存在する可能性までは扱わない。

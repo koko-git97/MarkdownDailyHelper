@@ -7,6 +7,7 @@ $beginMarker = '# >>> MDH managed >>>'
 $endMarker = '# <<< MDH managed <<<'
 $changes = [Collections.Generic.List[string]]::new()
 $setupPaths=$null
+$profilePaths=$null
 $stage = '前提確認'
 
 function Get-FileStamp([string]$Path) {
@@ -23,30 +24,36 @@ function Assert-NoReparsePoint([string]$Path) {
     $null=$setupPaths.Resolve($Path)
 }
 
-function Publish-NewFile([string]$Path, [byte[]]$Bytes) {
-    Assert-NoReparsePoint $Path
+function Assert-ProfilePath([string]$Path) {
+    $null=$setupPaths.Resolve($root)
+    $null=$profilePaths.Resolve($Path)
+}
+
+function Publish-NewFile([string]$Path, [byte[]]$Bytes, [switch]$ProfilePath) {
+    $assertPath = if ($ProfilePath) { ${function:Assert-ProfilePath} } else { ${function:Assert-NoReparsePoint} }
+    & $assertPath $Path
     $pending = Join-Path (Split-Path -Parent $Path) ([guid]::NewGuid().ToString() + '.tmp')
     try {
-        Assert-NoReparsePoint $pending
+        & $assertPath $pending
         $staging = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
         try {
-            Assert-NoReparsePoint $pending
+            & $assertPath $pending
             $staging.Write($Bytes, 0, $Bytes.Length)
             $staging.Flush($true)
         }
         finally { $staging.Dispose() }
-        Assert-NoReparsePoint $Path
-        Assert-NoReparsePoint $pending
+        & $assertPath $Path
+        & $assertPath $pending
         [IO.File]::Move($pending, $Path)
     }
     finally {
-        Assert-NoReparsePoint $pending
+        & $assertPath $pending
         if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
     }
 }
 
 function Get-ProfileRegistration([string]$Path) {
-    Assert-NoReparsePoint $Path
+    Assert-ProfilePath $Path
     $stamp = Get-FileStamp $Path
     $bytes = [byte[]]@()
     $encoding = [Text.UTF8Encoding]::new($false, $true)
@@ -154,11 +161,11 @@ function Register-Profile([string]$Path, $Plan) {
         throw '登録直前にプロファイルが変更されました。'
     }
     if ($snapshot.Stamp -eq 'missing') {
-        Publish-NewFile $Path $bytes
+        Publish-NewFile $Path $bytes -ProfilePath
         return
     }
 
-    Assert-NoReparsePoint $Path
+    Assert-ProfilePath $Path
     # An exclusive Windows handle denies other opens, renames and replacement.
     # Keep it from the content check through append or rollback.
     $stream = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
@@ -174,19 +181,19 @@ function Register-Profile([string]$Path, $Plan) {
         }
 
         $backup = "$Path.mdh-$([guid]::NewGuid()).bak"
-        Publish-NewFile $backup $snapshot.Bytes
+        Publish-NewFile $backup $snapshot.Bytes -ProfilePath
         $changes.Add("プロファイルのバックアップ: $backup")
         $length = $snapshot.Bytes.Length
         $stream.Position = $length
         try {
-            Assert-NoReparsePoint $Path
+            Assert-ProfilePath $Path
             $stream.Write($bytes, $length, $bytes.Length - $length)
             $stream.Flush($true)
         }
         catch {
             $failure = $_.Exception.Message
             try {
-                Assert-NoReparsePoint $Path
+                Assert-ProfilePath $Path
                 $stream.SetLength($length)
                 $stream.Flush($true)
             }
@@ -213,7 +220,10 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
 
     . "$root/40_scripts/pwsh_scripts/mdh_setup_path.ps1"
     $setupPaths=[MdhSetupPaths]::new()
+    $profilePaths=[MdhSetupPaths]::new($true)
     $null=$setupPaths.Resolve($root,$true)
+    # Register the same confirmed ancestor junctions, without permitting Cloud roots.
+    $null=$profilePaths.Resolve($root,$true)
     $scripts = Join-Path $root '40_scripts/pwsh_scripts'
     $loader = Join-Path $scripts 'mdh.ps1'
     foreach ($dir in '40_scripts/pwsh_scripts','40_scripts/gui') {
@@ -223,13 +233,14 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
         }
     }
     foreach ($name in @('mdh', 'mdh_common', 'mdh_init', 'mdh_daily', 'mdh_todo',
-            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
+            'mdh_quicklinks', 'mdh_clipboard', 'mdh_db', 'mdh_diagnostics', 'mdh_start', 'mdh_aggregate', 'mdh_management', 'mdh_gui')) {
         if (-not (Test-Path -LiteralPath (Join-Path $scripts "$name.ps1") -PathType Leaf)) {
             throw "必須スクリプトがありません: $name.ps1"
         }
     }
     . (Join-Path $scripts 'mdh_init.ps1')
     . (Join-Path $scripts 'mdh_db.ps1')
+    . (Join-Path $scripts 'mdh_diagnostics.ps1')
 
     $configPath = Join-Path $root '50_settings/config.json'
     Assert-NoReparsePoint $configPath
@@ -264,6 +275,9 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
     })
 
     $stage = '環境診断'
+    $wpf = Get-MdhWpfDiagnostic
+    if ($wpf.State -eq '正常') { Write-Host "WPF: [$($wpf.State)] $($wpf.Detail)" }
+    else { Write-Warning "WPF: [$($wpf.State)] $($wpf.Detail)" }
     try {
         $settings = @{ Root = $root; Python = $null }
         if ($null -ne $config.db.python -and $config.db.python -isnot [string]) {
@@ -283,9 +297,9 @@ foreach ($relative in '40_scripts','40_scripts\pwsh_scripts','40_scripts\pwsh_sc
             Write-Host 'Pythonの起動・バージョン・依存関係の確認は通常実行時に行います。'
         }
         else {
-            $python = Resolve-MdhDbPython -Settings $settings -SkipWindowsAppsAlias -IncludeEnvironment
-            Write-Host "Python: $($python.Path) (Python $($python.Environment.python), SQLite $($python.Environment.sqlite))"
-            Write-Host 'Python依存: 製品の requirements.txt と一致しています。'
+            $pythonDiagnostic = Get-MdhPythonDiagnostic $settings
+            if ($pythonDiagnostic.State -eq '正常') { Write-Host "Python: [正常] $($pythonDiagnostic.Detail)" }
+            else { Write-Warning "Python: [$($pythonDiagnostic.State)] $($pythonDiagnostic.Detail) mdstart では -SkipDb を使用できます。" }
         }
     }
     catch {
@@ -364,7 +378,7 @@ mdversion -Raw | Out-Null
     if ($currentPlan.Add) {
         $parent = Split-Path -Parent $profilePath
         if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
-            Assert-NoReparsePoint $parent
+            Assert-ProfilePath $parent
             $null = [IO.Directory]::CreateDirectory($parent)
             $changes.Add("ディレクトリを作成: $parent")
         }
@@ -381,4 +395,4 @@ catch {
     $status = if ($changes.Count) { '一部適用' } else { '要修正で停止' }
     throw "${status}: $stage。$($_.Exception.Message) 内容を確認し、install.ps1 -WhatIf で再診断してください。"
 }
-finally { if ($setupPaths) { $setupPaths.Dispose() } }
+finally { if ($profilePaths) { $profilePaths.Dispose() }; if ($setupPaths) { $setupPaths.Dispose() } }

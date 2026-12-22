@@ -95,7 +95,7 @@ function Write-MdhPerformanceProfile {
 
 function Get-MdhPublicCommandNames {
     'mdstart', 'daily', 'mdtoday', 'todo', 'quicklinks', 'mdopen', 'md-db', 'mdsearch',
-    'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy', 'mdgui'
+    'mdrun', 'mdversion', 'mdlist', 'mdhelp', 'mdcopy', 'mdgui', 'mddoctor'
 }
 
 # 許可されたパス参照を一度だけ展開する。

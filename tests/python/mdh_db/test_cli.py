@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parents[2] / "40_scripts" / "py_scripts"
@@ -176,8 +177,24 @@ class CliTests(unittest.TestCase):
         self.command("search", "--query=x", "--from=2026-11-23", "--to=2026-11-22", expected=2)
         result = self.command("environment", no_dependencies=True, expected=3)
         self.assertIn("markdown-it-py", result["diagnostics"][0]["message"])
+        self.assertIn("mdurl", result["diagnostics"][0]["message"])
         environment = self.command("environment")["result"]
         self.assertEqual(environment["dependencies"]["markdown-it-py"], "4.3.0")
+
+    def test_diagnostic_rejects_unsupported_python_and_sqlite(self):
+        from mdh_db.__main__ import _environment
+        with patch("sys.version_info", (3, 9, 0)):
+            with self.assertRaisesRegex(RuntimeError, "Python 3.10"):
+                _environment()
+        with patch("sqlite3.sqlite_version_info", (3, 34, 0)):
+            with self.assertRaisesRegex(RuntimeError, "SQLite 3.35"):
+                _environment()
+
+    def test_diagnostic_reports_all_incompatible_dependency_versions(self):
+        from mdh_db.__main__ import _environment
+        with patch("mdh_db.__main__.version", return_value="0.0.0"):
+            with self.assertRaisesRegex(RuntimeError, "markdown-it-py.*found: 0.0.0.*mdurl.*found: 0.0.0"):
+                _environment()
 
     def test_lock_and_rebuild_failure_leave_previous_generation_searchable(self):
         self.write(22)
