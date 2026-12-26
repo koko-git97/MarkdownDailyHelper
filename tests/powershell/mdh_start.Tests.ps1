@@ -1,6 +1,6 @@
 $startupScripts = Join-Path $PSScriptRoot '../../40_scripts/pwsh_scripts'
 $startupTemplate = Join-Path $PSScriptRoot '../../50_settings/templates/DailyTemplate.md'
-foreach ($scriptName in 'common', 'init', 'daily', 'todo', 'quicklinks', 'db', 'start') {
+foreach ($scriptName in 'common', 'init', 'daily', 'todo', 'quicklinks', 'db', 'aggregate', 'start') {
     . (Join-Path $startupScripts "mdh_$scriptName.ps1")
 }
 
@@ -77,6 +77,70 @@ Describe 'mdstart' {
             }
             foreach ($targetPath in $Path) { $script:startupOpened.Add($targetPath) }
         }
+    }
+
+    It 'keeps automatic aggregation disabled for missing and false settings' {
+        Mock Invoke-MdhAggregate { throw 'must not run' }
+        foreach ($value in @($null, $false)) {
+            $script:MDH_CONFIG.startup | Add-Member NoteProperty auto_aggregate $value -Force
+            mdstart -NoOpen 6>$null
+        }
+        Assert-MockCalled Invoke-MdhAggregate -Times 0 -Exactly -Scope It
+    }
+
+    It 'runs one shared aggregate batch after successful DB work and reports its profile' {
+        $script:MDH_CONFIG.startup | Add-Member NoteProperty auto_aggregate $true
+        Mock Invoke-MdhAggregate {
+            $script:startupCalls.Add('aggregate')
+            [pscustomobject]@{ exit_code = 0; result = [pscustomobject]@{ warnings = @() } }
+        }
+        $save = $null
+        $output = (Invoke-MdhStartup -NoOpen -Profile -Result ([ref]$save) 6>&1) -join "`n"
+        ($script:startupCalls -join ',') | Should Be 'status,rebuild,aggregate'
+        $save.Aggregate.Status | Should Be 'OK'
+        $output | Should Match '(?m)^Auto Aggregate\s+\d+ ms$'
+        Assert-MockCalled Invoke-MdhAggregate -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Operation -eq 'startup' -and $Raw -and '--today=2026-11-23' -in $Arguments
+        }
+    }
+
+    It 'skips automatic aggregation on SkipDb, DB failure and incomplete STALE sync' {
+        $script:MDH_CONFIG.startup | Add-Member NoteProperty auto_aggregate $true
+        Mock Invoke-MdhAggregate { throw 'must not run' }
+        mdstart -NoOpen -SkipDb 6>$null
+        $script:startupDbResponses.rebuild.exit_code = 4
+        mdstart -NoOpen -WarningAction SilentlyContinue 6>$null
+        $script:startupStatus.initialized = $true
+        $script:startupStatus.generation = 'db-0123456789abcdef0123456789abcdef.sqlite'
+        $script:startupDbResponses.sync.result.completed = $false
+        $script:startupDbResponses.sync.result.failed = 1
+        mdstart -NoOpen -WarningAction SilentlyContinue 6>$null
+        Assert-MockCalled Invoke-MdhAggregate -Times 0 -Exactly -Scope It
+    }
+
+    It 'keeps existing stages and display successful when aggregation fails' {
+        $script:MDH_CONFIG.startup | Add-Member NoteProperty auto_aggregate $true
+        Mock Invoke-MdhAggregate { $global:LASTEXITCODE = 4; throw 'synthetic aggregate failure' }
+        $global:LASTEXITCODE = 0
+        $save = $null
+        Invoke-MdhStartup -Result ([ref]$save) -WarningAction SilentlyContinue -WarningVariable warnings 6>$null
+        $save.Daily.Status | Should Be 'OK'
+        $save.Todo.Status | Should Be 'OK'
+        $save.Database.Status | Should Be 'OK'
+        $save.Open.Status | Should Be 'OK'
+        $save.Aggregate.Status | Should Be 'WARN'
+        ($warnings -join ' ') | Should Match 'synthetic aggregate failure'
+        $global:LASTEXITCODE | Should Be 0
+    }
+
+    It 'rejects truthy strings without blocking Daily and TODO' {
+        $script:MDH_CONFIG.startup | Add-Member NoteProperty auto_aggregate 'true'
+        Mock Invoke-MdhAggregate { throw 'must not run' }
+        $save = $null
+        Invoke-MdhStartup -NoOpen -Result ([ref]$save) -WarningAction SilentlyContinue 6>$null
+        $save.Aggregate.Status | Should Be 'WARN'
+        $save.Daily.Status | Should Be 'OK'
+        Assert-MockCalled Invoke-MdhAggregate -Times 0 -Exactly -Scope It
     }
 
     It 'creates Daily before TODO, then checks Status and rebuilds once without Sync' {

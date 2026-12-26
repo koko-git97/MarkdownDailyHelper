@@ -77,7 +77,8 @@ try {
         aggregate = @('kind','name','period','configHash')
         openAggregate = @('kind','name','period','configHash')
         searchOptions = @()
-        search = @('query','scope','from','to','type','concept','includeStale','related'); openSearchResult = @('source','path','hash','line','searchRoot','rootId')
+        search = @('query','scope','from','to','type','concept','includeStale','related','kind'); openSearchResult = @('source','path','hash','line','searchRoot','rootId')
+        openSearchLink = @('source','path','hash','line','searchRoot','rootId','start','stop','target','resourceKind')
         config = @(); daily = @('date','previous'); start = @('noOpen','skipDb','profile','profileDetail'); todo = @()
         files = @('date'); lists = @('date'); links = @(); updateLinks = @(); openDaily = @('date'); openPrevious = @()
         openNote = @('name'); openTodo = @(); editLinks = @(); launchLink = @('index','name','target')
@@ -91,9 +92,11 @@ try {
     foreach ($key in $inputData.Keys) {
         if ($key -cnotin $schema[$Operation]) { throw "不明な操作引数です: $key" }
         $value = $inputData[$key]
-        if ($key -cin 'noOpen', 'skipDb', 'profile', 'profileDetail', 'previous', 'includeStale', 'related') {
+        if ($Operation -ceq 'search' -and $key -ceq 'kind') {
+            if ($value -isnot [array] -or $value.Count -eq 0 -or @($value | Where-Object { $_ -isnot [string] -or $_ -cnotin 'Image','Url' }).Count) { throw '画像・URL条件が不正です。' }
+        } elseif ($key -cin 'noOpen', 'skipDb', 'profile', 'profileDetail', 'previous', 'includeStale', 'related') {
             if ($value -isnot [bool]) { throw "真偽値を指定してください: $key" }
-        } elseif ($key -cin 'index','line') {
+        } elseif ($key -cin 'index','line','start','stop') {
             if ($value -isnot [long] -or $value -lt 0) { throw '登録番号が不正です。' }
         } elseif ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
             throw "文字列を指定してください: $key"
@@ -221,7 +224,7 @@ try {
         }
         search {
             $options = @{ Raw = $true; Scope = $inputData.scope; Limit = 20 }
-            foreach ($name in 'query','from','to','type','concept','includeStale','related') {
+            foreach ($name in 'query','from','to','type','concept','includeStale','related','kind') {
                 if ($inputData.Contains($name)) { $options[$name] = $inputData[$name] }
             }
             $roots = Get-MdhGuiSearchRoots $context
@@ -243,7 +246,7 @@ try {
             $result.summary = '検索が終了しました。'
             $result.data = @{ response = $response; conditions = $inputData; roots = $roots; rootIds = $rootIds }
         }
-        openSearchResult {
+        { $_ -cin 'openSearchResult','openSearchLink' } {
             if ($inputData.source -cnotin 'daily','quicknotes' -or
                 $inputData.hash -cnotmatch '\A[0-9a-f]{64}\z' -or
                 [IO.Path]::IsPathRooted($inputData.path) -or
@@ -291,10 +294,15 @@ try {
                     throw '指定行が原文の範囲外です。'
                 }
             } else {
+                if ($Operation -eq 'openSearchLink') { throw '原文が変更されています。再検索してください。' }
                 $result.status = 'warning'
                 $result.summary = '索引取得時と原文の一致を確認できないため、行指定なしで開きました。'
             }
-            Open-IfExist -Path $path -RequireCode -LineNumber $line
+            if ($Operation -eq 'openSearchLink') {
+                $link = @{ start=$inputData.start; stop=$inputData.stop; target=$inputData.target; resource_kind=$inputData.resourceKind }
+                Open-MdhSearchLink -Source $inputData.source -Path $inputData.path -Hash $inputData.hash -Link $link -Context $context
+                $result.summary = 'リンクを開きました。'
+            } else { Open-IfExist -Path $path -RequireCode -LineNumber $line }
             $result.detail = $path
         }
         config {
@@ -328,7 +336,7 @@ try {
             $result.data = $save
             $result.status = if ($save.Daily.Status -eq 'ERROR') { 'failure' }
                 elseif ('ERROR' -in @($save.Todo.Status,$save.Database.Status,$save.Open.Status)) { 'partial' }
-                elseif ('WARN' -in @($save.Daily.Status,$save.Todo.Status,$save.Database.Status,$save.Open.Status)) { 'warning' }
+                elseif ('WARN' -in @($save.Daily.Status,$save.Todo.Status,$save.Database.Status,$save.Aggregate.Status,$save.Open.Status)) { 'warning' }
                 else { 'success' }
             $result.summary = 'mdstartの処理が終了しました。'
             $detailLines = @(
@@ -341,6 +349,7 @@ try {
                     if ($db.Operation) { "DB $($db.Operation): $($db.Outcome)" }
                     if ($null -ne $db.Failed) { "同期失敗 $($db.Failed) 件、不在 $($db.Missing) 件" }
                 } else { "DB: $($save.Database.Outcome)" }
+                "Auto Aggregate: $($save.Aggregate.Status) $($save.Aggregate.Outcome)"
                 "VS Code: $($save.Open.Status)"
                 if ($options.Profile -or $options.ProfileDetail) {
                     $lines = @($startupInfo | ForEach-Object { $_.ToString() })

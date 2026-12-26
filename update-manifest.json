@@ -1,14 +1,15 @@
 {
   "schemaVersion": 1,
   "product": "MarkdownDailyHelper",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "supportedFrom": [
     "3.0.0",
     "4.0.0-alpha.1",
     "4.0.0-alpha.2",
     "4.0.0-alpha.3",
     "4.0.0-alpha.4",
-    "4.0.0-alpha.5"
+    "4.0.0-alpha.5",
+    "4.0.0"
   ],
   "files": [
     {
@@ -23,7 +24,7 @@
     },
     {
       "path": "30_docs/user/02_configuration.md",
-      "sha256": "30b8c6a9cb941354222b1db849e712d97d1af803859a70827ce15f2159e3bf88",
+      "sha256": "0fa727b53986cf612d6a4bd701a2c9319fba0ebda8e75cd944d234c5d3e18c5c",
       "policy": "replace"
     },
     {
@@ -33,7 +34,7 @@
     },
     {
       "path": "30_docs/user/04_commands.md",
-      "sha256": "ab695a909727d6607579c2c350616409280d2c1980bcfe4ceaaa30d684118f2f",
+      "sha256": "c9dacc4011a4cdbbef767f62de6dbfbebd4f5799cfaf40824ab672290262dfb6",
       "policy": "replace"
     },
     {
@@ -43,7 +44,7 @@
     },
     {
       "path": "40_scripts/gui/GuiMain.ps1",
-      "sha256": "79f5eef067fb32a4f59bace565ecb69e5384259002667b27c19edf98bdb12118",
+      "sha256": "d7745122f4996b72a8f75dcda7cdf1847b3138d81c06dfaf829500c449d16ae9",
       "policy": "replace"
     },
     {
@@ -53,12 +54,12 @@
     },
     {
       "path": "40_scripts/gui/GuiWorker.ps1",
-      "sha256": "a9d91ddb2c17a86078b8d9f8ca7e7c031da7f9fe90bd74785df2e645d70ab1c7",
+      "sha256": "b85467598b306209c148fe4ecc9ec2c8279edcbad91c0c234c39d25287000e55",
       "policy": "replace"
     },
     {
       "path": "40_scripts/gui/MainWindow.xaml",
-      "sha256": "9d27f3797aa3fc15db281caca039c426b00a5aeb9075437ed38cf89e6049755f",
+      "sha256": "50ef5513c7a94d803c0c6130eab21905c00fd614da80671303966387a03aab89",
       "policy": "replace"
     },
     {
@@ -83,7 +84,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_aggregate.ps1",
-      "sha256": "3bd55ae760024295f35b8d9ff3eefc1796322f8804651d38bd09a6256c5e7452",
+      "sha256": "f51c2ca211f176961b3c10875426977b9006c409654f24cbadd34bf6d8eb5e0f",
       "policy": "replace"
     },
     {
@@ -103,7 +104,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_db.ps1",
-      "sha256": "f6a38fc6b426cddccd0574c2038714fc2243e6466acc2ead80e8e7eae33422fd",
+      "sha256": "0cd945a6dcd00ff023282a08ed5753903577292fbcea1bbefa0930b6b8f336fd",
       "policy": "replace"
     },
     {
@@ -123,7 +124,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_management.ps1",
-      "sha256": "246a684ab01fce51c21533dece5ad10af924af62244c7e1807f6b870b3fdfdfc",
+      "sha256": "125310dff6ae7492701a86a4bb5654a3ad484c1176d3b0f578d74c708c6f7ff0",
       "policy": "replace"
     },
     {
@@ -143,7 +144,7 @@
     },
     {
       "path": "40_scripts/pwsh_scripts/mdh_start.ps1",
-      "sha256": "d32babbf8fcc66f85a8f073f239c1c7506037dd211814afe8a9bdbc2f9e5115b",
+      "sha256": "e5828b8ad98b52f80576187009b4109cc667f5960a4e29b13701def4ab6b32ef",
       "policy": "replace"
     },
     {
@@ -163,7 +164,7 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/__main__.py",
-      "sha256": "7ac6131c4031fac55bea195fe3a04cf895d6b11baeabe560bcb31eacd94a118c",
+      "sha256": "a20ab86483966a71a8da3f08f564fd61054861b189bced19c6f93a214a9860c4",
       "policy": "replace"
     },
     {
@@ -173,12 +174,12 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/aggregate_cli.py",
-      "sha256": "5636ec75f00be05b1c66855c68888282a48babd62eb86cdd14b933d4e33459dc",
+      "sha256": "fe5a45c95b6fd9ec2a1d6ae02bd88c8ba57335bfe0e4cdec7866f21cd899c5b2",
       "policy": "replace"
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/aggregate_markdown.py",
-      "sha256": "c116b2619533d2df5a1484c25705bbbc626d529658f4208dc01e2a108f5ead0e",
+      "sha256": "7640617d2f9c821e1bb7fd97bd594efaabb64798c8a7ff107e0efddf9ea62ec1",
       "policy": "replace"
     },
     {
@@ -188,7 +189,7 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/generation.py",
-      "sha256": "4d2ed6d640c021acda776e1ea82b3288d87c9276eea69897d1876aef7b50ae10",
+      "sha256": "49ca23bd2c8d27152d8922134cbbb959b24b92d767b14c6d9682e11cd57a7340",
       "policy": "replace"
     },
     {
@@ -203,17 +204,17 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/period.py",
-      "sha256": "f17598302386df305b81db92f9f2badac7ff23c951b9506a0d13e012da27d0de",
+      "sha256": "fce5b4b538677dd297a6892a67ebc87a821b54e8cd59ca0fbab1de875bed4472",
       "policy": "replace"
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/period_markdown.py",
-      "sha256": "ed8701e4bfca4251f3b7e9c2ac0b6a974a4ceb44b449093afe5a07c2c7aa0732",
+      "sha256": "64d9de5f90f49093f527f8992d50502fe65cd5f215b8a292bb5afdd6f1ddb7d5",
       "policy": "replace"
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/quicknotes_search.py",
-      "sha256": "67b77924cdeb9f6e96654c5dd9762e6a84e0879e9b89e2f6c673b010f25155f2",
+      "sha256": "b9b5479f204c54226849612d3f00cbb2b08baaa6bc9707cbf5e4bd21df1c0dd1",
       "policy": "replace"
     },
     {
@@ -233,7 +234,12 @@
     },
     {
       "path": "40_scripts/py_scripts/mdh_db/search.py",
-      "sha256": "5d721f58816ae618856e9e4bc2aa05d5e92e019a211e983681b047752719de53",
+      "sha256": "2d14e589a0505d6983a4edc0fc3988e6d74b78d68be4cfe3b8ed7d8c3496a7d6",
+      "policy": "replace"
+    },
+    {
+      "path": "40_scripts/py_scripts/mdh_db/search_links.py",
+      "sha256": "27d852cb5d797f73a6118fc5aa26a51ddcf7658ab948fb82fb884600dc95a728",
       "policy": "replace"
     },
     {
@@ -253,7 +259,7 @@
     },
     {
       "path": "50_settings/config.template.json",
-      "sha256": "7cc3d253fe7dad954feabf42fca7f511771c3904998ffe1010a3946612be2535",
+      "sha256": "bbe242a9ffb5ad7f35a38713a5b844af624ac9c0a6efbd2a12dd49f54a7825e7",
       "policy": "create-if-missing"
     },
     {
@@ -273,12 +279,12 @@
     },
     {
       "path": "README.md",
-      "sha256": "1026110e83543b87368f9c321e8520ce34c8e5802d41bf32302971a792bd6fd3",
+      "sha256": "ee94f1641702c519d729737e336bc6ca98aea30c9762aca771079cd3f3d4b568",
       "policy": "replace"
     },
     {
       "path": "VERSION",
-      "sha256": "e1d49c569ae09b2ede16e2d83820a3809b35eb6c44c13ba9b5330598d6b8f43c",
+      "sha256": "3b10b6ad566eadbcacadb33c591f1ec629593d6adf47442e56e0f61996829ef7",
       "policy": "replace"
     },
     {
@@ -293,7 +299,7 @@
     },
     {
       "path": "update.ps1",
-      "sha256": "462e101eff259b00360b40720fb2a34531d3c0d282af1f2e6c5aaa88585f37a6",
+      "sha256": "924532ea3102fb162657fa4019938853a18c01376f61f10de2438488f4e4fe2c",
       "policy": "replace"
     }
   ]

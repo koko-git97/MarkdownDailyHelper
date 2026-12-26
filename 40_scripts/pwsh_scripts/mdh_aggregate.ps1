@@ -108,7 +108,8 @@ function Format-MdhAggregateDisplayPath {
 function Invoke-MdhAggregate {
     [CmdletBinding()]
     param([string]$Operation, [string[]]$Arguments = @(), [string]$WorkingDirectory,
-        [string]$ScopeLabel, [switch]$All, [switch]$Raw, $Context)
+        [string]$ScopeLabel, [switch]$All, [switch]$Raw, $Context,
+        [System.Collections.IDictionary]$ProfileDetail)
 
     $module = 'mdh_db.aggregate_cli'
     try {
@@ -132,6 +133,8 @@ function Invoke-MdhAggregate {
         return
     }
 
+    $environmentTimer = if ($ProfileDetail) { [Diagnostics.Stopwatch]::StartNew() }
+    if ($ProfileDetail) { $ProfileDetail.PythonEnvironmentChecks++ }
     try {
         $python = Resolve-MdhDbPython -Settings $settings -Module $module
     }
@@ -139,6 +142,12 @@ function Invoke-MdhAggregate {
         $global:LASTEXITCODE = 3
         Write-Error $_
         return
+    }
+    finally {
+        if ($environmentTimer) {
+            $environmentTimer.Stop()
+            $ProfileDetail.PythonEnvironmentMs += $environmentTimer.Elapsed.TotalMilliseconds
+        }
     }
     try {
         $argumentsToSend = @(
@@ -154,10 +163,18 @@ function Invoke-MdhAggregate {
         if ($Context.Config.todo) {
             $argumentsToSend += "--todo-file=$(Get-MdhTodoPath -Context $Context)"
         }
+        $processTimer = if ($ProfileDetail) { [Diagnostics.Stopwatch]::StartNew() }
+        if ($ProfileDetail) { $ProfileDetail.AggregateProcessCalls++ }
         try { $result = Invoke-MdhDbProcess -Python $python -Module $module -Operation $Operation -Arguments $argumentsToSend }
         catch {
             if ($Raw) { $_.Exception.Data['MdhResponseLost'] = $true }
             throw
+        }
+        finally {
+            if ($processTimer) {
+                $processTimer.Stop()
+                $ProfileDetail.AggregateProcessMs += $processTimer.Elapsed.TotalMilliseconds
+            }
         }
     }
     catch {

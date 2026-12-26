@@ -24,6 +24,8 @@ function New-MdhStartupProfileDetail {
         OpenCliMs = 0.0
         PythonEnvironmentChecks = 0
         PythonEnvironmentMs = 0.0
+        AggregateProcessCalls = 0
+        AggregateProcessMs = 0.0
         DbProcessCalls = 0
         DbProcessMs = 0.0
     }
@@ -55,6 +57,8 @@ function Write-MdhStartupProfileDetail {
         $Metrics.OpenResolveMs.ToString('0.00', $culture), $Metrics.OpenCliMs.ToString('0.00', $culture))
     Write-Host ('Python environment {0} checks | {1} ms' -f
         $Metrics.PythonEnvironmentChecks, $Metrics.PythonEnvironmentMs.ToString('0.00', $culture))
+    Write-Host ('Aggregate process {0} calls | {1} ms' -f
+        $Metrics.AggregateProcessCalls, $Metrics.AggregateProcessMs.ToString('0.00', $culture))
     Write-Host ('DB processes      {0} calls | {1} ms' -f
         $Metrics.DbProcessCalls, $Metrics.DbProcessMs.ToString('0.00', $culture))
 }
@@ -152,6 +156,43 @@ function Invoke-MdhStartupDb {
     }
     finally {
         if ($null -ne $profileStage) { $profileStage.Timer.Stop() }
+    }
+}
+
+function Invoke-MdhStartupAggregate {
+    [CmdletBinding()]
+    param($Context, [string]$DateText, [string]$DbState, [hashtable]$ProfileStages,
+        [System.Collections.IDictionary]$ProfileDetail)
+
+    $enabled = $Context.Config.startup.auto_aggregate
+    if ($null -ne $enabled -and $enabled -isnot [bool]) {
+        Write-Warning 'startup.auto_aggregate は JSON の true / false で指定してください。自動集約を省略します。'
+        return [ordered]@{ Status = 'WARN'; Outcome = 'Skip (invalid Config)' }
+    }
+    if ($enabled -ne $true) { return [ordered]@{ Status = 'SKIP'; Outcome = 'OFF' } }
+    if ($DbState -ne 'OK') { return [ordered]@{ Status = 'SKIP'; Outcome = 'Skip (DB not ready)' } }
+    $stage = $null
+    $previousExitCode = $global:LASTEXITCODE
+    try {
+        if ($null -ne $ProfileStages) { $stage = Start-MdhProfileStage $ProfileStages 'Auto Aggregate' }
+        $response = Invoke-MdhAggregate -Operation startup -Arguments @("--today=$DateText") `
+            -WorkingDirectory $Context.Root -Raw -Context $Context -ProfileDetail $ProfileDetail
+        if ($null -eq $response -or $response.exit_code -ne 0) {
+            throw "自動集約に失敗しました。$($response.diagnostics.message -join ' / ')"
+        }
+        foreach ($message in $response.result.warnings) { Write-Warning $message }
+        $status = if ($response.result.warnings.Count) { 'WARN' } else { 'OK' }
+        if ($stage) { $stage.State = if ($status -eq 'OK') { 'OK' } else { 'Warning' } }
+        return [ordered]@{ Status = $status; Outcome = '完了' }
+    }
+    catch {
+        if ($stage) { $stage.State = 'Warning' }
+        Write-Warning "Auto Aggregate: $($_.Exception.Message)"
+        return [ordered]@{ Status = 'WARN'; Outcome = '失敗（Daily・TODO・DBの結果は維持）' }
+    }
+    finally {
+        $global:LASTEXITCODE = $previousExitCode
+        if ($stage) { $stage.Timer.Stop() }
     }
 }
 
@@ -291,7 +332,7 @@ function Open-MdhStartupFiles {
 .SYNOPSIS
 当日の日報・TODO・検索用DBを準備します。
 .DESCRIPTION
-Daily、TODO、DB の順に処理し、設定された項目を VS Code に表示要求します。前段の失敗に応じて後段を省略します。
+Daily、TODO、DB、有効時の自動集約の順に処理し、設定された項目を VS Code に表示要求します。前段の失敗に応じて後段を省略します。
 .PARAMETER Gui
 GUIの初回描画後に起動処理を一度実行します。
 .PARAMETER NoOpen
@@ -453,6 +494,11 @@ function Invoke-MdhStartup {
             default { $dbResult -replace ' OK$', ' 完了' -replace ' FAILED$', ' 失敗' -replace ' WARNING$', ' 警告付き完了' }
         }
         Write-MdhCliStatus $dbState "DB | $dbDisplay" $palette
+        $aggregateResult = Invoke-MdhStartupAggregate -Context $Context -DateText $dateText -DbState $dbState `
+            -ProfileStages $profileStages -ProfileDetail $profileMetrics
+        if ($aggregateResult.Outcome -ne 'OFF') {
+            Write-MdhCliStatus $aggregateResult.Status "Auto Aggregate | $($aggregateResult.Outcome)" $palette
+        }
         if (-not $NoOpen) {
             try {
                 Write-Verbose 'Open startup.open_files'
@@ -491,13 +537,14 @@ function Invoke-MdhStartup {
                 Daily = [ordered]@{ Status = $dailyState; Save = $dailySave.SaveState }
                 Todo = [ordered]@{ Status = $todoState; Counts = $todoSummary }
                 Database = [ordered]@{ Status = $dbState; Outcome = $dbResult; Stages = $dbStages }
+                Aggregate = $aggregateResult
                 Open = [ordered]@{ Status = $openState; SkippedByRequest = [bool]$NoOpen }
             }
         }
 
         if ($dailyState -eq 'ERROR') { Write-MdhCliStatus ERROR '失敗' $palette }
         elseif ($todoState -eq 'ERROR' -or $dbState -eq 'ERROR') { Write-MdhCliStatus ERROR '部分失敗' $palette }
-        elseif ($dailyState -eq 'WARN' -or $todoState -eq 'WARN' -or $dbState -eq 'WARN' -or $openWarnings.Count) {
+        elseif ($dailyState -eq 'WARN' -or $todoState -eq 'WARN' -or $dbState -eq 'WARN' -or $aggregateResult.Status -eq 'WARN' -or $openWarnings.Count) {
             Write-MdhCliStatus WARN '警告付き完了' $palette
         }
         else { Write-MdhCliStatus OK '完了' $palette }
@@ -506,7 +553,7 @@ function Invoke-MdhStartup {
         if ($Profile -or $ProfileDetail) {
             $profileTotal.Stop()
             Write-MdhPerformanceProfile -Total $profileTotal -Stages $profileStages -Names @(
-                'Daily', 'TODO', 'DB Status', 'DB Sync', 'DB Rebuild', 'VS Code'
+                'Daily', 'TODO', 'DB Status', 'DB Sync', 'DB Rebuild', 'Auto Aggregate', 'VS Code'
             )
             if ($profileMetrics) { Write-MdhStartupProfileDetail -Metrics $profileMetrics }
         }

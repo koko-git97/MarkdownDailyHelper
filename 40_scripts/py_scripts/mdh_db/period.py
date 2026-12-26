@@ -9,10 +9,10 @@ import re
 import stat
 
 from .aggregate import (
-    UNCATEGORIZED, AggregateError, Concept, concept_terms, is_link, normalize,
+    UNCATEGORIZED, AggregateError, Concept, Entry, concept_terms, is_link, normalize,
     split_type, validate_daily_path,
 )
-from .parser import AUTOMATION, Daily, parse_daily
+from .parser import AUTOMATION, Daily, Span, Topic, parse_daily
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,7 @@ class PeriodReport:
     concepts: tuple[tuple[Concept, int], ...]
     has_concepts: bool
     warnings: tuple[str, ...]
+    entries: tuple[Entry, ...]
 
 
 def _date(text: str) -> date:
@@ -138,7 +139,7 @@ def _activity(daily: Daily):
                 and daily.worklog_span.start <= heading.span.start < daily.worklog_span.end
                 and any(heading.span.end <= offset < end for offset in completion_positions)):
             continue
-        yield split_type(heading.title)
+        yield heading, end, split_type(heading.title)
 
 
 def collect_period(root: Path, period: Period, concepts: list[Concept]) -> PeriodReport:
@@ -159,11 +160,16 @@ def collect_period(root: Path, period: Period, concepts: list[Concept]) -> Perio
     counts = Counter()
     terms = [(concept, concept_terms(concept)) for concept in concepts]
     days = []
+    entries = []
     warnings = []
     completion_count = 0
     for day, path, daily in sorted(records, key=lambda record: record[0], reverse=True):
         activities = []
-        for label, title in _activity(daily):
+        for heading, end, (label, title) in _activity(daily):
+            # Retain the exact selection/boundary from the existing activity pass.
+            span = Span(heading.span.start, end, heading.span.line, heading.span.column)
+            topic = Topic(heading, span, ())
+            entries.append(Entry(path, day, daily.source, topic, label, title))
             label = label or UNCATEGORIZED
             key = normalize(label)
             labels.setdefault(key, UNCATEGORIZED if key == normalize(UNCATEGORIZED) else label)
@@ -188,4 +194,4 @@ def collect_period(root: Path, period: Period, concepts: list[Concept]) -> Perio
         )
     )
     return PeriodReport(period, tuple(days), sum(types.values()), completion_count,
-                        ordered_types, ordered_concepts, bool(concepts), tuple(warnings))
+                        ordered_types, ordered_concepts, bool(concepts), tuple(warnings), tuple(entries))

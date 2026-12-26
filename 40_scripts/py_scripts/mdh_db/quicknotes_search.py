@@ -61,7 +61,9 @@ def _snapshot(path, expected, chain):
     return raw
 
 
-def search_quicknotes(root: Path, query: str) -> dict:
+def search_quicknotes(root: Path, query: str, *, resource_kinds=()) -> dict:
+    from .search_links import extract_links, kinds
+    resource_kinds = kinds(resource_kinds)
     terms = query_terms(query)
     needles = tuple(term.translate(ASCII_LOWER) for term in terms)
     root_info = root.stat()
@@ -115,7 +117,7 @@ def search_quicknotes(root: Path, query: str) -> dict:
                 incomplete = True
                 continue
             scanned += 1
-            if not terms:
+            if not terms and not resource_kinds:
                 continue
             folded = source.text.translate(ASCII_LOWER)
             if not all(needle in folded for needle in needles):
@@ -125,9 +127,14 @@ def search_quicknotes(root: Path, query: str) -> dict:
             numbers = sorted({match.line for match in matches})
             source_lines = EOL.split(source.text)
             name = path.relative_to(root).as_posix()
+            resources = extract_links(source.text, selected=resource_kinds) if resource_kinds else ()
+            if resource_kinds and not resources:
+                continue
             hits.append({"source": "QuickNotes", "path": name, "kind": "file", "title": name,
                          "snapshot_hash": sha256(raw).hexdigest(), "matches": [asdict(match) for match in matches],
                          "lines": [{"line": n, "text": source_lines[n - 1]} for n in numbers]})
+            if resource_kinds:
+                hits[-1]["links"] = [asdict(item) for item in resources]
             matching_lines += len(numbers)
     _verify_directories(root_chain)
     hits.sort(key=lambda hit: (hit["path"].casefold(), hit["path"]))

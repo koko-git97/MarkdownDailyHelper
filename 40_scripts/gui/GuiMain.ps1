@@ -565,6 +565,13 @@ function Set-MdhGuiSearchOptions($Options, [string]$Message) {
     if ($Options) { Expand-MdhGuiSelectedConcept }
 }
 
+function Update-MdhGuiSearchKind {
+    $active = $ui.SearchImage.IsChecked -or $ui.SearchUrl.IsChecked
+    if ($active) { $ui.SearchRelated.IsChecked = $false }
+    $ui.SearchRelated.IsEnabled = -not $active
+    $ui.SearchKindNotice.Visibility = if ($active) { 'Visible' } else { 'Collapsed' }
+}
+
 function Invoke-MdhGuiSearch {
     $criteria = @{ scope = [string]$ui.SearchScope.SelectedItem.Content }
     foreach ($entry in @{ query='SearchQuery'; type='SearchType'; concept='SearchConcept' }.GetEnumerator()) {
@@ -574,7 +581,11 @@ function Invoke-MdhGuiSearch {
         if ($ui[$entry.Value].SelectedDate) { $criteria[$entry.Key] = Get-MdhGuiDateText $ui[$entry.Value].SelectedDate }
     }
     if ($ui.SearchStale.IsChecked) { $criteria.includeStale = $true }
-    if ($ui.SearchRelated.IsChecked) { $criteria.related = $true }
+    $selected = @()
+    if ($ui.SearchImage.IsChecked) { $selected += 'Image' }
+    if ($ui.SearchUrl.IsChecked) { $selected += 'Url' }
+    if ($selected.Count) { $criteria.kind = $selected }
+    elseif ($ui.SearchRelated.IsChecked) { $criteria.related = $true }
     Invoke-MdhGuiOperation search $criteria
 }
 
@@ -634,6 +645,40 @@ function Add-MdhGuiSearchCard($Panel, $Hit, [string]$Source, [string]$SearchRoot
         }
         return
     }
+    if ($Hit.links) {
+        foreach ($resource in $Hit.links) {
+            if ($resource.section_title) { $null = Add-MdhGuiSearchText $card $resource.section_title '#BADDC9' }
+            $linkButton = [Windows.Controls.Button]::new()
+            $icon = if ($resource.resource_kind -eq 'image') { '▧ 画像' } else { '↗ URL' }
+            $label = [Windows.Controls.TextBlock]::new()
+            $displayName = [string]$resource.label
+            if ([string]::IsNullOrWhiteSpace($displayName)) {
+                $displayName = [string]$resource.target
+                if ($resource.resource_kind -eq 'image' -and $displayName -notmatch '^https?://') {
+                    $local = [uri]::UnescapeDataString(($displayName -split '[?#]',2)[0])
+                    $displayName = [IO.Path]::GetFileName($local)
+                }
+            }
+            $label.Text = "$icon · $displayName"
+            $label.TextWrapping = 'Wrap'
+            $linkButton.Content = $label
+            $linkButton.Add_SizeChanged({ param($sender) $sender.Content.Width = [Math]::Max(1, $sender.ActualWidth - 24) })
+            $linkButton.ToolTip = [string]$resource.target
+            $linkButton.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#78A8F0')
+            $linkButton.HorizontalContentAlignment = 'Left'
+            $linkButton.Margin = [Windows.Thickness]::new(4)
+            $payload = $open.Clone()
+            $payload.start = [long]$resource.start
+            $payload.stop = [long]$resource.stop
+            $payload.target = $resource.target
+            $payload.resourceKind = $resource.resource_kind
+            $linkButton.Tag = $payload
+            $linkButton.Add_Click({ param($sender) Invoke-MdhGuiOperation openSearchLink $sender.Tag })
+            [void]$card.Children.Add($linkButton)
+        }
+        if ($Hit.omitted_link_spans) { $null = Add-MdhGuiSearchText $card '構文境界を確認できない断片のリンクを省略しました。' '#F2C6A0' }
+        return
+    }
     $null = Add-MdhGuiSearchText $card "$($rowGroups.Count)行・$(@($Hit.matches | Where-Object { $_ }).Count)箇所一致"
     $bySection = @($rowGroups | Group-Object { $_.Group[0].section_start })
     $rowText = @{}
@@ -687,6 +732,7 @@ function Format-MdhGuiSearchConditions($Conditions) {
         if ($Conditions.concept) { "Concept $($Conditions.concept)" }
         if ($Conditions.includeStale) { 'STALEを含む' }
         if ($Conditions.related) { '関連候補あり' }
+        if ($Conditions.kind.Count) { '絞り込み ' + ($Conditions.kind -join ' / ') }
     )
     '適用条件　' + ($parts -join ' / ')
 }
@@ -747,6 +793,10 @@ function Set-MdhGuiSearchResult($Result) {
     $count = if ($response.search_window) {
         "直接一致 $($response.search_window.total_groups)件 / 表示 $returned 件 / 省略 $($response.search_window.omitted_groups)件 / $($response.search_window.total_matching_lines)一致行"
     } else { "直接一致 $returned 件" }
+    if ($response.search_window.resources) {
+        $c = $response.search_window.resources
+        $count += " / $($c.topics) Topic / 画像 $($c.image)（表示 $($c.returned_image)・省略 $($c.image-$c.returned_image)） / URL $($c.url)（表示 $($c.returned_url)・省略 $($c.url-$c.returned_url)）"
+    }
     $summary = (@($conditions,$count) + $status.ToArray()) -join [Environment]::NewLine
     Show-MdhGuiResult $Result.status $Result.summary ($status -join [Environment]::NewLine)
     $ui.SearchResults.Content = $view
@@ -941,6 +991,48 @@ function Update-MdhGuiOperation {
     }
 }
 
+# WPF treats every nonzero wheel delta as one wheel step. Accumulate only
+# sub-step input; WPF retains ownership of distances, units and OS settings.
+function Initialize-MdhGuiWheelInput {
+    if ($script:mdhGuiWheelRegistered) { return }
+    $remainders = [Runtime.CompilerServices.ConditionalWeakTable[Windows.Controls.ScrollViewer, object]]::new()
+    $handler = [Windows.Input.MouseWheelEventHandler]({
+        param($sender, $eventArgs)
+        if ($eventArgs.Handled -or $eventArgs.Delta -eq 0) { return }
+        # Bubble handlers in child controls have already had their normal chance
+        # to handle the event. WPF stops it at the first viewer that handles it.
+        $state = $null
+        [void]$remainders.TryGetValue($sender, [ref]$state)
+        if ($null -ne $state -and $state.Dispatching) { return }
+        $step = [Windows.Input.Mouse]::MouseWheelDeltaForOneLine
+        if ([math]::Abs($eventArgs.Delta) -ge $step) {
+            [void]$remainders.Remove($sender)
+            return # Ordinary wheel input follows the original WPF route.
+        }
+        if ($null -eq $state) {
+            $state = [pscustomobject]@{ Delta = 0; Dispatching = $false }
+            $remainders.Add($sender, $state)
+        }
+        if ($state.Delta * $eventArgs.Delta -lt 0) { $state.Delta = 0 }
+        $state.Delta += $eventArgs.Delta
+        $eventArgs.Handled = $true
+        if ([math]::Abs($state.Delta) -ge $step) {
+            $delta = [math]::Sign($state.Delta) * $step
+            $state.Delta -= $delta
+            $wheel = [Windows.Input.MouseWheelEventArgs]::new($eventArgs.MouseDevice, $eventArgs.Timestamp, $delta)
+            $wheel.RoutedEvent = [Windows.UIElement]::MouseWheelEvent
+            # Children have already received the original input. Resume at this
+            # viewer once, keeping the remainder during this normalized dispatch.
+            $state.Dispatching = $true
+            try { $sender.RaiseEvent($wheel) }
+            finally { $state.Dispatching = $false }
+        }
+    }.GetNewClosure())
+    [Windows.EventManager]::RegisterClassHandler([Windows.Controls.ScrollViewer],
+        [Windows.UIElement]::MouseWheelEvent, $handler)
+    $script:mdhGuiWheelRegistered = $true
+}
+
 try {
     if (-not $IsWindows -or $PSVersionTable.PSVersion -lt [version]'7.1' -or
         [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
@@ -948,6 +1040,7 @@ try {
     }
     Add-Type -AssemblyName PresentationFramework
     $wpfLoaded = $true
+    Initialize-MdhGuiWheelInput
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $mutex = [Threading.Mutex]::new($false, "Local\MarkdownDailyHelper.Gui.$sid")
     try { $owned = $mutex.WaitOne(0) }
@@ -962,7 +1055,7 @@ try {
     $ui = @{}
     $operationButtons = @('MarkdownCopy','Start','UpdateDaily','UpdateTodo','UpdateSelected','UpdatePrevious','OpenToday',
         'OpenPrevious','OpenTodo','OpenFilesTodo','ReloadLinks','EditLinks','UpdateLinks','OpenSelected','ReloadFiles','RunSearch','GoKnowledge','CompactKnowledge')
-    foreach ($name in $operationButtons + @('Compact','OnTop','Unpinned','Sidebar','CollapseNav','GoHome','GoFiles','GoSearch','CompactSearch','SearchPage','SearchScope','SearchAdvanced','SearchOptionsNotice','SearchQuery','SearchFrom','SearchTo','SearchType','SearchConcept','SearchStale','SearchRelated','ClearSearch','SearchSummary','SearchNotice','SearchResults','Home','HomeHeading','Files',
+    foreach ($name in $operationButtons + @('Compact','OnTop','Unpinned','Sidebar','CollapseNav','GoHome','GoFiles','GoSearch','CompactSearch','SearchPage','SearchScope','SearchAdvanced','SearchOptionsNotice','SearchQuery','SearchFrom','SearchTo','SearchType','SearchConcept','SearchStale','SearchRelated','SearchImage','SearchUrl','SearchKindNotice','ClearSearch','SearchSummary','SearchNotice','SearchResults','Home','HomeHeading','Files',
         'AddCategory','AddConcept','Knowledge','KnowledgeTree','KnowledgeBody','ConceptFilter','ReloadKnowledge','RunAll','OpenIndex','PeriodKind','PeriodDate','RunPeriod','OpenPeriod',
         'HomePanels','HomeLinkPanel','HomeFilePanel','DailyLayout','CalendarPanel','CompactFiles','HomeNotes','FileNotes','HomeFilesMessage','FilesMessage','LinkButtons','LinksMessage','SkipDb','NoOpen',
         'UpdateDate','SelectedDate','MonthCalendar','DailyList','DailyListHeading','DailyListEmpty','Progress','Activity','Status','Summary','Details','DetailText',
@@ -1047,11 +1140,11 @@ try {
             Update-MdhGuiSearchOptions
         }
     })
-    # Category expanders raise the same bubbling event. Only load for the outer panel.
-    $ui.SearchAdvanced.Add_Expanded({
-        param($sender,$eventArgs)
-        if ($eventArgs.OriginalSource -eq $sender) { Update-MdhGuiSearchOptions }
-    })
+    # Expanding the initially open panel does not request a Worker. Pickers load on demand.
+    foreach ($check in $ui.SearchImage,$ui.SearchUrl) {
+        $check.Add_Checked({ Update-MdhGuiSearchKind })
+        $check.Add_Unchecked({ Update-MdhGuiSearchKind })
+    }
     foreach ($picker in $ui.SearchType,$ui.SearchConcept) {
         $picker.Add_DropDownOpened({ Update-MdhGuiSearchOptions })
     }
@@ -1062,6 +1155,7 @@ try {
         $ui.SearchType.Text = $ui.SearchConcept.Text = ''
         $ui.SearchFrom.SelectedDate = $ui.SearchTo.SelectedDate = $null
         $ui.SearchStale.IsChecked = $ui.SearchRelated.IsChecked = $false
+        $ui.SearchImage.IsChecked = $ui.SearchUrl.IsChecked = $false
     })
     $ui.CollapseNav.Add_Click({
         $collapsed = $ui.GoHome.Content -ne '⌂'

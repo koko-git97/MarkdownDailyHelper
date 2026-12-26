@@ -176,7 +176,7 @@ def search_active(store: Path, query: str, *, include_stale: bool = False,
                   root: Path | None = None, type_filter: str | None = None,
                   concept: Concept | None = None,
                   related_concepts: tuple[Concept, ...] | None = None,
-                  include_topic_locations: bool = False) -> SearchResult:
+                  include_topic_locations: bool = False, resource_kinds=()) -> SearchResult:
     path = active_path(store)
     expected = None
     if root is not None:
@@ -186,7 +186,7 @@ def search_active(store: Path, query: str, *, include_stale: bool = False,
             raise ActiveDatabaseError(f"Cannot resolve configured Daily root: {root}") from error
     return search(path, query, include_stale=include_stale, after=after, before=before,
                   expected_root_identity=expected, type_filter=type_filter, concept=concept,
-                  related_concepts=related_concepts, include_topic_locations=include_topic_locations)
+                  related_concepts=related_concepts, include_topic_locations=include_topic_locations, resource_kinds=resource_kinds)
 
 
 def sync_active(store: Path, root: Path, *, confirm_deletions: Iterable[str] = ()) -> SyncResult:

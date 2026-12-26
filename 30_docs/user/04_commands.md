@@ -313,6 +313,18 @@ $response.sources.daily.response.result.related
 
 導入は[取扱説明書](01_getting-started.md)、異常時は運用・検証を参照。
 
+### 画像・URLの絞り込み
+
+`mdsearch "MDH" -Kind Image`、`-Kind Url`、`-Kind Image,Url` は、検索語に一致した同一グループ内の画像／HTTP(S)リンクを抽出します。別Sectionのリンクも対象とし、別Topicは混在させません。`mdsearch -Kind Image` のように検索語を省略できます。Kind未指定は従来どおりです。既存の期間・Type・Concept・Scope・IncludeStale条件とQuickNotes固有の制限は維持します。`-Related` との併用は入力エラーです。
+
+Markdownの画像・HTTP(S)リンク、自動リンク、裸のHTTP(S) URL、表・引用・リスト内、リンク付き画像を扱います。裸URL末尾の文末句読点と余分な閉じ括弧を除き、内部の記号は保持します。参照形式・HTML・コードブロック・インラインコードは対象外です。構文境界が不確かな非連続断片は省略し、不完全性を通知します。Kind指定時のRawだけに `hits[].links`（`resource_kind`、`target`、原文位置、Section情報）を追加し、既存 `kind` の意味は変えません。上限は抽出後のグループへ適用し、Topic数・画像数・URL数と返却／省略を区別します。
+
+GUI Searchの検索欄直下に「絞り込み □画像 □URL」を表示します。未選択は通常検索、両方はOR検索です。チェック変更だけでは実行せず、検索ボタン／Enterで実行します。条件クリアで両方解除します。Kind選択中は関連候補を解除・無効化します。詳細条件は初期展開し、セッション内の開閉状態を保持します。初期展開では候補取得Workerを起動しません。
+
+画像／URLボタンは明示操作でだけ開きます。起動前に原文ハッシュと同じ位置のリンクを再照合し、不一致は起動せず再検索を案内します。HTTP(S)とWeb画像は既定ブラウザ、ローカル画像は既定ビューアーを使います。ローカル画像は原文の親基準で所属Daily／QuickNotesルート内に限定し、配下のリンクを拒否します。対応拡張子はPNG・JPEG・WebP・GIF・BMP・TIFFです。消失・起動失敗でも検索結果を保持します。既存の原文起動は変更しません。検索／描画中の外部取得・サムネイル表示は行いません。
+
+CLIでRaw結果のリンクを明示的に開く場合は、`Open-MdhSearchLink -Source daily -Path $hit.path -Hash $hit.snapshot_hash -Link $hit.links[0]` を使用できます。QuickNotesでは `-Source quicknotes` を指定します。
+
 ## 管理コマンド
 
 - `mdversion` は読み込み元の製品ルートにある `VERSION` を表示します。`-Raw` は `product` と `version` を持つPowerShellオブジェクト1件を返します。

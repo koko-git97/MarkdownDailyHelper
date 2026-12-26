@@ -67,6 +67,7 @@ function Get-MdhManagementConfig {
         todo_file = $null
         quicklinks_file = $null
         todo_routine_file = $null
+        auto_aggregate = ($config.startup.auto_aggregate -is [bool] -and $config.startup.auto_aggregate)
         startup_open_files = @()
     }
     $resolve = [ordered]@{

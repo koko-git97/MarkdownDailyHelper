@@ -170,18 +170,18 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual([line for line in body.splitlines() if line.startswith("#")], [
             "# Python",
             "## 目次",
-            "## 2026-11-23｜Review｜ＰＹＴＨＯＮ API",
-            "## 2026-11-23｜Review｜ＰＹＴＨＯＮ API",
-            "## 2026-11-23｜未分類｜API",
-            "## 2026-11-23｜未分類｜API",
-            "## 2026-11-15｜Meeting｜API",
-            "## 2026-11-01｜Review｜API",
+            "## [Review] ＰＹＴＨＯＮ API",
+            "## [Review] ＰＹＴＨＯＮ API",
+            "## [Review] API",
+            "## [未分類] API",
+            "## [未分類] API",
+            "## [Meeting] API",
         ])
         self.assertLess(body.index("first"), body.index("second"))
         self.assertLess(body.index("untyped"), body.index("explicit"))
         code, preview, issues = self.command("reverse", "--concept=Python", "--type=未分類")
         self.assertEqual((code, issues), (0, []))
-        self.assertEqual(preview["markdown"].count("## 2026-11-23｜未分類｜API"), 1)
+        self.assertEqual(preview["markdown"].count("## [未分類] API"), 1)
         self.assertIn("explicit", preview["markdown"])
         self.assertNotIn("untyped", preview["markdown"])
         self.assertEqual({path: sha256(path.read_bytes()).digest() for path in source_hashes}, source_hashes)
@@ -235,7 +235,7 @@ class AggregateTests(unittest.TestCase):
         tokens = MarkdownIt().parse(text)
         self.assertEqual([(token.tag, tokens[index + 1].content) for index, token in enumerate(tokens)
                           if token.type == "heading_open" and token.level == 0], [
-            ("h1", "Test"), ("h2", "目次"), ("h2", "2026-11-23｜Meeting｜Test"), ("h3", "H3"),
+            ("h1", "Test"), ("h2", "目次"), ("h2", "[Meeting] Test"), ("h3", "H3"),
             ("h4", "H4"), ("h5", "H5"), ("h6", "H6"),
         ])
         self.assertFalse(any("H6 is already" in warning for warning in report["warnings"]))
@@ -279,6 +279,29 @@ class AggregateTests(unittest.TestCase):
                 self.assertIn(nested.replace("picture.png", image_url).replace("notes.txt", notes_url), body)
                 self.assertIn(fenced, body)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_index_compact_categories_preserve_information_and_order(self):
+        self.set_concepts({"Beta": {"category": "A"}, "Alpha": {"category": "A"},
+                           "Empty": {"category": "A"}, "Gamma": {"category": "B"}})
+        self.write_daily("2026-11-22", "## Alpha\nold\n")
+        self.write_daily("2026-11-23", "## Beta\nnew\n\n## Gamma\nother\n")
+        code, report, issues = self.command("run")
+        self.assertEqual((code, issues), (0, []))
+        self.assertTrue(report["index_changed"])
+        path = self.aggregate / "Concept/index.md"
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text[text.index("# Concept index"):],
+                         "# Concept index\n\n## A\n"
+                         "- [Beta](A/Beta.md)（1件・2026-11-23）\n"
+                         "- [Alpha](A/Alpha.md)（1件・2026-11-22）\n"
+                         "- Empty（0件・—）\n\n## B\n"
+                         "- [Gamma](B/Gamma.md)（1件・2026-11-23）\n")
+        tokens = MarkdownIt().parse(text)
+        self.assertEqual([t.tag for t in tokens if t.type == "heading_open"], ["h1", "h2", "h2"])
+        self.assertTrue(all(t.hidden for t in tokens if t.type == "paragraph_open" and t.level == 2))
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        self.assertFalse(self.command("run")[1]["index_changed"])
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
     def test_unregistered_export_and_zero_topic_file_protection(self):
         self.write_daily("2026-11-23", "## Alpha\nbody\n")
@@ -385,10 +408,41 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual([token.type for token in headings[0].children],
                          ["text", "em_open", "text", "em_close", "text", "code_inline", "text"])
         self.assertEqual("".join(token.content for token in headings[0].children),
-                         "2026-11-23｜R&D * <案>｜First line Second line x_y ##")
+                         "[R&D * <案>] First line Second line x_y ##")
         self.assertNotIn("\nSecond line\n", report["markdown"])
         self.assertEqual(path.read_bytes(), original)
 
+
+    def test_type_separators_do_not_replace_source_rules(self):
+        self.write_daily("2026-11-23", "## Alpha first\n\nfirst\n\n---\n\nlast\n\n## Alpha second\n\nbody\n")
+        parser = MarkdownIt("commonmark")
+        entries = collect_entries(self.daily)
+        body = render_topics("Alpha", entries, self.root, [])
+        self.assertEqual(sum(t.type == "hr" for t in parser.parse(body)), 1)
+        empty = render_topics("Alpha", [], self.root, [])
+        self.assertEqual(sum(t.type == "hr" for t in parser.parse(empty)), 0)
+        self.assertIn("## [未分類] Alpha first", body)
+
+    def test_compact_preserves_markdown_blocks_and_reduces_only_empty_gaps(self):
+        from mdh_db.aggregate_markdown import _compact_blank_lines
+        parser = MarkdownIt("commonmark").enable("table")
+        blocks = [
+            "### H3\n\n#### H4\n\n##### H5\n\n###### H6",
+            "first  \nforced\nsoft\n\nsecond paragraph",
+            "- first\n\n  paragraph\n\n  - nested\n\n- second",
+            "> first\n>\n> second",
+            "    indented\n\n    still code",
+            "```python\nfirst\n\n\nlast\n```",
+            "| A | B |\n| --- | --- |\n| x | y |",
+            "<pre>\nfirst\n\n\nlast\n</pre>",
+        ]
+        original = "\n\n\n\n".join(blocks)
+        compact = _compact_blank_lines(parser, original)
+        self.assertLess(len(compact), len(original))
+        self.assertEqual(parser.render(compact), parser.render(original))
+        for block in blocks:
+            self.assertIn(block, compact)
+        self.assertEqual(_compact_blank_lines(parser, compact), compact)
 
     def test_toc_counts_collision_and_plain_labels(self):
         path = self.write_daily(
@@ -408,11 +462,11 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("**未分類（2件）**", body)
         self.assertIn('id="mdh3-topic-1"', body)
         self.assertEqual(body.count("](#mdh3-toc)"), 4)
-        self.assertIn("[2026-11-23｜（無題）](#mdh3-topic-4)", body)
+        self.assertIn("[（無題）](#mdh3-topic-2) (2026-11-23)", body)
         self.assertIn("[読む](Daily/2026/2026-11/guide.txt)", body)
         tokens = MarkdownIt().parse(body)
         self.assertTrue(any(
-            child.content == "2026-11-23｜Alpha 案 読む 画像 alt HTML &"
+            child.content == "Alpha 案 読む 画像 alt HTML &"
             for token in tokens for child in token.children or []
         ))
         empty = render_topics("Alpha", [], self.root, [])

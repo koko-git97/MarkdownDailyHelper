@@ -1,7 +1,7 @@
 """Versioned JSON CLI for aggregate operations."""
 
 from collections import defaultdict
-from argparse import ArgumentTypeError
+from argparse import ArgumentTypeError, Namespace
 from datetime import date
 from hashlib import sha256
 from importlib.metadata import version
@@ -64,7 +64,7 @@ def _arguments(argv):
     parser = Arguments(add_help=False)
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("environment", add_help=False)
-    for operation in ("reverse", "run", "monthly", "weekly", "knowledge"):
+    for operation in ("reverse", "run", "monthly", "weekly", "knowledge", "startup"):
         command = commands.add_parser(operation, add_help=False)
         for key in ("config", "daily-root", "aggregate-root", "cwd"):
             command.add_argument(f"--{key}", type=_absolute, required=True)
@@ -79,6 +79,8 @@ def _arguments(argv):
             command.add_argument("--today")
         else:
             command.add_argument("--category")
+        if operation == "startup":
+            command.add_argument("--today", required=True)
         command.add_argument("--expected-config-hash", type=_config_hash)
         if operation == "reverse":
             command.add_argument("--concept", required=True)
@@ -156,14 +158,15 @@ def _index(items, directory):
         groups[concept.category].append((concept, entries, path))
     chunks = ["# Concept index"]
     for category in sorted(groups, key=lambda name: (normalize(name or "未分類"), name)):
-        chunks.append(f"## {_single_line(category) or '未分類'}")
+        rows = [f"## {_single_line(category) or '未分類'}"]
         for concept, entries, path in sorted(groups[category], key=lambda item: (
                 -item[1][0].day.toordinal() if item[1] else 0, normalize(item[0].name), item[0].name)):
             label = re.sub(r"([\\\[\]])", r"\\\1", _single_line(concept.name))
             if entries:
                 label = f"[{label}]({relative_url(path, directory)})"
             latest = entries[0].day if entries else "—"
-            chunks.append(f"- {label}（{len(entries)}件・{latest}）")
+            rows.append(f"- {label}（{len(entries)}件・{latest}）")
+        chunks.append("\n".join(rows))
     return "\n\n".join(chunks) + "\n"
 
 
@@ -178,7 +181,7 @@ def _validate_config(path, expected_hash):
         raise ConfigChanged(f"Cannot verify configuration before saving; run the command again: {error}") from error
 
 
-def _execute_period(args, report):
+def _execute_period(args, report, *, snapshot=None):
     from .aggregate import decode_config, read_concepts
     from .aggregate_output import OutputDirectory, generated_bytes, publish
     from .period import _date, collect_period, resolve_period
@@ -190,7 +193,8 @@ def _execute_period(args, report):
     except ValueError as error:
         raise InputError(str(error)) from error
     try:
-        snapshot = _config_snapshot(args.config, args.expected_config_hash)
+        if snapshot is None:
+            snapshot = _config_snapshot(args.config, args.expected_config_hash)
         concepts = read_concepts(decode_config(snapshot.decode("utf-8-sig")))
     except (OSError, ValueError) as error:
         raise InputError(f"{args.config}: {error}") from error
@@ -204,19 +208,20 @@ def _execute_period(args, report):
         _validate_config(args.config, expected_hash)
 
     target, validate = _target(path, args, root, validate_config=validate_config)
-    body = render_period(collected, target.parent)
+    render_warnings = list(collected.warnings)
+    body = render_period(collected, target.parent, render_warnings)
     changed = publish(target, generated_bytes(body, period.kind, period=period.key), validate=validate)
     report.update(
         period={"kind": period.kind, "key": period.key, "start": period.start.isoformat(),
                 "end_exclusive": period.end_exclusive.isoformat()},
         recorded_days=len(collected.days), topic_count=collected.topic_count,
         completion_count=collected.completion_count, path=str(target), changed=changed,
-        warnings=list(collected.warnings),
+        warnings=render_warnings,
     )
     return 0
 
 
-def _execute(args, report, issues):
+def _execute(args, report, issues, *, snapshot=None):
     from .aggregate import (UNCATEGORIZED, AggregateError, Concept, collect_entries, conflicts, decode_config,
                             insert_concept, normalize, output_parts, read_categories, read_concepts, select_entries)
     from .aggregate_markdown import render_topics
@@ -230,7 +235,8 @@ def _execute(args, report, issues):
         raise InputError("--category requires --register")
     try:
         directory = _config_directory(args.config) if reverse and args.register else None
-        snapshot = _config_snapshot(args.config, args.expected_config_hash)
+        if snapshot is None:
+            snapshot = _config_snapshot(args.config, args.expected_config_hash)
         config_text = snapshot.decode("utf-8-sig")
         config = decode_config(config_text)
         registered = {normalize(concept.name): concept for concept in read_concepts(config)}
@@ -390,6 +396,36 @@ def _knowledge(args, report):
     return 0
 
 
+def _execute_startup(args, report, issues):
+    """Reuse manual generators in one process; retain every pre-save validation."""
+    from .period import _date
+
+    try:
+        _date(args.today)
+        snapshot = _config_snapshot(args.config, args.expected_config_hash)
+    except (OSError, ValueError) as error:
+        raise InputError(str(error)) from error
+    report["outputs"] = []
+    for operation, previous in (("run", False), ("weekly", False), ("weekly", True),
+                                ("monthly", False), ("monthly", True)):
+        options = Namespace(**(vars(args) | {"operation": operation, "period": None, "previous": previous}))
+        item = {"operation": operation, "previous": previous, "warnings": [], "concepts": []}
+        try:
+            if operation == "run":
+                code = _execute(options, item, issues, snapshot=snapshot)
+            else:
+                code = _execute_period(options, item, snapshot=snapshot)
+            item["state"] = "success" if code == 0 else "failed"
+        except (OSError, ValueError) as error:
+            issues.append({"code": "AGGREGATE_FAILED", "message": f"{operation} (previous={previous}): {error}"})
+            item["state"] = "failed"
+        report["outputs"].append(item)
+        report["warnings"].extend(item["warnings"])
+        # A changed Config must stop the remaining outputs too.
+        _validate_config(args.config, sha256(snapshot).hexdigest())
+    return 1 if issues else 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     operation = argv[0] if argv else None
@@ -409,7 +445,9 @@ def main(argv=None):
             diagnostics.append({"code": "PYTHON_ENVIRONMENT", "message": str(error)})
         else:
             try:
-                if operation == "knowledge":
+                if operation == "startup":
+                    code = _execute_startup(args, report, diagnostics)
+                elif operation == "knowledge":
                     code = _knowledge(args, report)
                 elif period_operation:
                     code = _execute_period(args, report)

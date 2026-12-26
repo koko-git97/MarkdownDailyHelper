@@ -86,6 +86,112 @@ Describe 'MDH GUI worker' {
         ($after -join '|') | Should Be ($before -join '|')
     }
 
+    It 'prefers resource labels and keeps target tooltips and launch identity' {
+        Add-Type -AssemblyName PresentationFramework
+        $syntax=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'gui/GuiMain.ps1'),[ref]$null,[ref]$null)
+        foreach ($name in 'Add-MdhGuiSearchText','Add-MdhGuiSearchCard') {
+            $definition=$syntax.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
+            . ([scriptblock]::Create($definition.Extent.Text))
+        }
+        $script:clicked=$null
+        function Invoke-MdhGuiOperation($Operation,$InputData) { $script:clicked=@{operation=$Operation;input=$InputData} }
+        $links=@(
+            @{resource_kind='url';label='設計メモ';target='https://example.invalid/design';start=1;stop=10},
+            @{resource_kind='image';label='構成図';target='assets/pic.png';start=11;stop=20},
+            @{resource_kind='image';label='';target='assets/名前%20空白.png';start=21;stop=30},
+            @{resource_kind='url';label='';target='https://example.invalid/empty';start=31;stop=40},
+            @{resource_kind='image';label='';target='https://example.invalid/web.png';start=41;stop=50})
+        $hit=@{kind='topic';title='Synthetic';day='2026-12-25';status='CURRENT';path='sample.md';snapshot_hash=('a'*64);topic_start_line=1;matches=@();links=$links}
+        $panel=[Windows.Controls.StackPanel]::new()
+        Add-MdhGuiSearchCard $panel $hit daily 'C:\Synthetic' 'root-id'
+        $script:clicked | Should Be $null
+        $buttons=@($panel.Children[0].Children | Where-Object { $_ -is [Windows.Controls.Button] })
+        $expected=@('↗ URL · 設計メモ','▧ 画像 · 構成図','▧ 画像 · 名前 空白.png','↗ URL · https://example.invalid/empty','▧ 画像 · https://example.invalid/web.png')
+        $buttons.Count | Should Be 5
+        for ($i=0;$i -lt 5;$i++) {
+            $buttons[$i].Content.Text | Should Be $expected[$i]
+            $buttons[$i].ToolTip | Should Be $links[$i].target
+            $buttons[$i].Tag.target | Should Be $links[$i].target
+            $buttons[$i].Tag.hash | Should Be $hit.snapshot_hash
+            $buttons[$i].Tag.start | Should Be $links[$i].start
+            $buttons[$i].Tag.stop | Should Be $links[$i].stop
+            $buttons[$i].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            $script:clicked.operation | Should Be 'openSearchLink'
+            $script:clicked.input.target | Should Be $links[$i].target
+        }
+    }
+
+    It 'shares Kind CLI and GUI search and validates explicit link launches without external apps' {
+        Copy-Item -LiteralPath (Join-Path $repository '40_scripts/py_scripts') -Destination $scripts -Recurse
+        $fixture.db = @{ python=$env:MDH_TEST_PYTHON_EXECUTABLE; store_dir='isolated-index' }
+        $fixture.categories = @{ '未分類'=@{concepts=@{Alpha=@{}}} }
+        $fixture | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8
+        $folder=Join-Path $root '01_Daily/2026/2026-11'
+        $null=[IO.Directory]::CreateDirectory($folder)
+        $dailyFile=Join-Path $folder '2026-11-22.md'
+        [IO.File]::WriteAllText($dailyFile, "# ✅ やったこと`n`n## [review] Alpha needle`n`n### Other`n`n![pic](pic.png)`n`nhttps://example.invalid/resource`n`n## Beta`n`n![other](other.png)`n")
+        [IO.File]::WriteAllBytes((Join-Path $folder 'pic.png'),[byte[]]@(1,2,3))
+        [IO.File]::WriteAllText((Join-Path $root '00_QuickNotes/note.md'), "needle`n`n![n](note.png)`n")
+        $marker=Join-Path $root 'launch.txt'
+        $quoted=$marker.Replace("'","''")
+        Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh_db.ps1') -Value "`nfunction Open-MdhSearchResource { param([string]`$Target) [IO.File]::WriteAllText('$quoted',`$Target) }"
+        . (Join-Path $scripts 'pwsh_scripts/mdh.ps1') -RequireExisting
+        (md-db -Rebuild -Confirm:$false).exit_code | Should Be 0
+        $protected=@($config,$dailyFile)+@((Get-ChildItem -LiteralPath (Join-Path $root 'isolated-index') -File).FullName)
+        $before=(Get-FileHash -LiteralPath $protected).Hash -join '|'
+        $ordinary=mdsearch needle -Raw
+        $ordinary.result.hits[0].PSObject.Properties.Name -contains 'links' | Should Be $false
+        $raw=mdsearch needle -Kind Image,Url -Raw -Limit 1
+        $raw.exit_code | Should Be 0
+        $raw.result.hits.Count | Should Be 1
+        $raw.result.hits[0].links.Count | Should Be 2
+        $raw.search_window.resources.image | Should Be 1
+        $raw.search_window.resources.url | Should Be 1
+        $all=mdsearch -Kind Image -Scope All -Raw -Limit 1
+        $all.search_window.total_groups | Should Be 3
+        $all.search_window.resources.image | Should Be 3
+        $all.search_window.resources.returned_image | Should Be 1
+        $notes=mdsearch -Kind Image -Scope QuickNotes -Raw
+        $notes.sources.quicknotes.result.hits.Count | Should Be 1
+        $display=(mdsearch needle -Kind Image 6>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        $display | Should Match '画像 1'
+        $display | Should Match 'pic.png'
+        $originalConfig=[IO.File]::ReadAllBytes($config)
+        $fixture.db.store_dir='uninitialized-index'
+        $fixture | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8
+        $partial=mdsearch -Kind Image -Scope All -Raw -ErrorAction SilentlyContinue
+        $partial.status | Should Be 'partial'
+        $partial.exit_code | Should Be 1
+        $partial.sources.quicknotes.result.hits.Count | Should Be 1
+        [IO.File]::WriteAllBytes($config,$originalConfig)
+        $bad=mdsearch needle -Kind Url -Related -Raw -ErrorAction SilentlyContinue
+        $bad.exit_code | Should Be 2
+        $gui=Invoke-TestGuiWorker search @{scope='Daily';query='needle';kind=@('Image','Url')}
+        $gui.status | Should Be 'success'
+        $hit=$gui.data.response.result.hits[0]
+        $hit.links.Count | Should Be 2
+        $resource=$hit.links[0]
+        $payload=@{source='daily';path=$hit.path;hash=$hit.snapshot_hash;line=[long]$resource.line;
+            searchRoot=$gui.data.roots.daily;rootId=$gui.data.rootIds.daily;start=[long]$resource.start;
+            stop=[long]$resource.stop;target=$resource.target;resourceKind=$resource.resource_kind}
+        (Test-Path -LiteralPath $marker) | Should Be $false
+        (Invoke-TestGuiWorker openSearchLink $payload).status | Should Be 'success'
+        [IO.File]::ReadAllText($marker) | Should Be (Join-Path $folder 'pic.png')
+        $resource=$hit.links[1]
+        $payload.start=[long]$resource.start; $payload.stop=[long]$resource.stop
+        $payload.target=$resource.target; $payload.resourceKind=$resource.resource_kind
+        (Invoke-TestGuiWorker openSearchLink $payload).status | Should Be 'success'
+        [IO.File]::ReadAllText($marker) | Should Be 'https://example.invalid/resource'
+        Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh_db.ps1') -Value "`nfunction Open-MdhSearchResource { param([string]`$Target) throw 'simulated launch failure' }"
+        (Invoke-TestGuiWorker openSearchLink $payload).status | Should Be 'failure'
+        $payload.target='https://example.invalid/forged'
+        (Invoke-TestGuiWorker openSearchLink $payload).status | Should Be 'failure'
+        ((Get-FileHash -LiteralPath $protected).Hash -join '|') | Should Be $before
+        [IO.File]::AppendAllText($dailyFile,"`nchanged")
+        (Invoke-TestGuiWorker openSearchLink $payload).status | Should Be 'failure'
+        [IO.File]::ReadAllText($marker) | Should Be 'https://example.invalid/resource'
+    }
+
     It 'refreshes normalized Type and dictionary Concept choices without modifying search data' {
         Copy-Item -LiteralPath (Join-Path $repository '40_scripts/py_scripts') -Destination $scripts -Recurse
         $fixture.db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE; store_dir = 'index' }
@@ -664,6 +770,46 @@ $observer.Start()
         $detail | Should Match 'DB: Skip'
         @(Get-ChildItem (Join-Path $root '01_Daily') -Recurse -Filter '*.md').Count | Should Be 1
         (Get-FileHash -LiteralPath $config).Hash | Should Be $hash
+    }
+
+    It 'generates automatic outputs through the real startup worker and preserves them when OFF' -Skip:(-not $env:MDH_TEST_PYTHON_EXECUTABLE) {
+        Copy-Item -LiteralPath (Join-Path $repository '40_scripts/py_scripts') -Destination $scripts -Recurse
+        $fixture.startup = @{ auto_aggregate = $true }
+        $fixture.todo = @{ file = '{quicknotes}\00_TODO.md' }
+        $fixture.db = @{ python = $env:MDH_TEST_PYTHON_EXECUTABLE; store_dir = 'isolated-db' }
+        $fixture.categories = @{ '未分類' = @{ concepts = @{ Synthetic = @{} } } }
+        $fixture | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8
+        $day = (Get-Date).ToString('yyyy-MM-dd')
+        $partition = Join-Path $root ('01_Daily/' + $day.Substring(0,4) + '/' + $day.Substring(0,7))
+        $null = [IO.Directory]::CreateDirectory($partition)
+        $source = Join-Path $partition "$day.md"
+        [IO.File]::WriteAllText($source, "# ✅ やったこと`n`n## Synthetic topic`n`nbody`n")
+        $result = Invoke-TestGuiWorker start @{ noOpen = $true; profileDetail = $true }
+        $result.data.Database.Status | Should Be 'OK'
+        $result.data.Aggregate.Status | Should Be 'OK'
+        $result.detail | Should Match 'Aggregate process 1 calls'
+        $outputs = @(Get-ChildItem -LiteralPath (Join-Path $root '02_Aggregate') -File -Recurse)
+        $outputs.Count | Should Be 6
+        $before = ($outputs | ForEach-Object { $_.FullName + (Get-FileHash -LiteralPath $_.FullName).Hash + $_.LastWriteTimeUtc.Ticks }) -join '|'
+        $fixture.startup.auto_aggregate = $false
+        $fixture | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8
+        $result = Invoke-TestGuiWorker start @{ noOpen = $true }
+        $result.data.Aggregate.Outcome | Should Be 'OFF'
+        $after = ($outputs | ForEach-Object { $file = Get-Item -LiteralPath $_.FullName; $file.FullName + (Get-FileHash -LiteralPath $file.FullName).Hash + $file.LastWriteTimeUtc.Ticks }) -join '|'
+        $after | Should Be $before
+    }
+
+    It 'reports automatic aggregation warnings separately through the shared startup worker' {
+        $fixture.startup = @{ auto_aggregate = $true }
+        $fixture.todo = @{ file = '{quicknotes}\00_TODO.md' }
+        $fixture | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $config -Encoding utf8
+        Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh_start.ps1') -Value "`nfunction Invoke-MdhStartupDb { 'sync OK' }"
+        Add-Content -LiteralPath (Join-Path $scripts 'pwsh_scripts/mdh_aggregate.ps1') -Value "`nfunction Invoke-MdhAggregate { throw 'synthetic auto aggregate failure' }"
+        $result = Invoke-TestGuiWorker start @{ noOpen = $true }
+        $result.status | Should Be 'warning'
+        $result.data.Database.Status | Should Be 'OK'
+        $result.data.Aggregate.Status | Should Be 'WARN'
+        $result.detail | Should Match 'Auto Aggregate: WARN'
     }
 
     It 'reports intentional startup skips and preserves the requested arguments' {

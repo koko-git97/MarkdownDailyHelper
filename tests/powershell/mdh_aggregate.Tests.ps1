@@ -32,7 +32,7 @@ Describe 'mdrun from the production loader' {
         (Get-FileHash -LiteralPath $configuration).Hash | Should Be $beforeBinding
         $preview = mdrun sample -Type ' meeting '
         $LASTEXITCODE | Should Be 0
-        $preview | Should Match '(?m)^## 2026-11-23｜Meeting｜sample\r?$'
+        $preview | Should Match '(?m)^## \[Meeting\] sample\r?$'
         $preview | Should Not Match '(?m)^## Meeting\r?$'
         @($preview).Count | Should Be 1
         $preview.Contains([string][char]27) | Should Be $false
@@ -42,7 +42,7 @@ Describe 'mdrun from the production loader' {
         $LASTEXITCODE | Should Be 0
         $standard = Join-Path $aggregate 'Concept/未分類/sample.md'
         (Test-Path -LiteralPath $standard -PathType Leaf) | Should Be $true
-        [IO.File]::ReadAllText($standard) | Should Match '(?m)^## 2026-11-23｜Meeting｜sample\r?$'
+        [IO.File]::ReadAllText($standard) | Should Match '(?m)^## \[Meeting\] sample\r?$'
         (Test-Path -LiteralPath (Join-Path $aggregate 'Concept/index.md')) | Should Be $false
 
         Push-Location -LiteralPath $root

@@ -42,8 +42,12 @@ PowerShell セッションで読み込まれている設定は、初期化時に
 
 ## 起動・Concept・Quick Links
 
+既存の `startup` に `"auto_aggregate": true` を追加すると、CLIの `mdstart`、`mdstart -Gui`、GUI Homeの起動処理で、DB同期・初回構築の成功後に全Concept、当週・前週、当月・前月を順に生成します。週は月曜始まり、月は暦月です。それ以前の期間は `mdrun` で手動生成します。`-SkipDb`、DB失敗・STALE等の不完全な同期では自動集約を省略します。失敗は独立した警告になり、Daily・TODO・DBの結果と表示処理を維持します。`mdstart -Profile`（または `-ProfileDetail`）の `Auto Aggregate` で追加時間を確認できます。全Conceptは全Dailyを読むため、業務PCではOFF/ONの所要時間を比較して使用してください。個人設定は自動変更しません。
+
+
 | 設定 | 設定内容 |
 | --- | --- |
+| `startup.auto_aggregate` | JSONの `true` で起動時の自動集約を有効化。省略・初期値は `false`（OFF）。 |
 | `startup.open_files` | `mdstart` が設定順に表示を要求するファイル・フォルダーの配列。配布時の順序と参照の種類は[朝の作業](03_daily-workflow.md#朝の作業を始める)を参照 |
 | `categories` | Category名をキーにし、各Categoryの `concepts` にConcept名と照合用の `keywords` を設定します。正式名称 `未分類` のCategoryが必須です。 |
 | `tasks` | Quick Linksの既存ページへのリンク設定。項目名が表示名、`rel_dir` の省略時は項目名がディレクトリ名。対応するページが実在する場合に表示 |

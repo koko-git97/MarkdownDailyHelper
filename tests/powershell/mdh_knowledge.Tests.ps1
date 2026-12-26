@@ -65,21 +65,45 @@ Describe 'Knowledge GUI' {
         }
         function Invoke-MdhGuiOperation($Operation,$Data) { $script:criteria = $Data }
         $script:busy=$false
-        # Exercise the real routed event handler without starting a Worker.
         $ui.SearchAdvanced = $window.FindName('SearchAdvanced')
-        $inner = [Windows.Controls.Expander]::new()
         $oldContent = $ui.SearchAdvanced.Content
-        $ui.SearchAdvanced.Content = $inner
+        $ui.SearchAdvanced.IsExpanded | Should Be $true
+
         $subscription = $ast.Find({param($node)
-            $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
-            $node.Member.Value -eq 'Add_Expanded' -and $node.Expression.Extent.Text -eq '$ui.SearchAdvanced'
+            $node -is [Management.Automation.Language.ForEachStatementAst] -and
+            $node.Extent.Text -match '\$picker\.Add_DropDownOpened'
         },$true)
+
+        ($null -ne $subscription) | Should Be $true
+
         $script:loads = 0
         function Update-MdhGuiSearchOptions { $script:loads++ }
         . ([scriptblock]::Create($subscription.Extent.Text))
+
+        $ui.SearchAdvanced.IsExpanded = $false
         $ui.SearchAdvanced.IsExpanded = $true
-        $inner.IsExpanded = $true
-        $script:loads | Should Be 1
+        $script:loads | Should Be 0
+
+        $window.FindName('Home').Visibility = 'Collapsed'
+        $window.FindName('SearchPage').Visibility = 'Visible'
+        $window.ShowInTaskbar = $false
+        $window.Opacity = 0
+
+        try {
+            $window.Show()
+            $window.UpdateLayout()
+
+            $ui.SearchType.IsDropDownOpen = $true
+            $script:loads | Should Be 1
+            $ui.SearchType.IsDropDownOpen = $false
+
+            $ui.SearchConcept.IsDropDownOpen = $true
+            $script:loads | Should Be 2
+            $ui.SearchConcept.IsDropDownOpen = $false
+        }
+        finally {
+            $window.Hide()
+        }
         $data=@{types=@();concepts=@('Apple','Tea');groups=@(@{name='Fruit';names=@('Apple')},@{name='Drink';names=@('Tea')})}
         Set-MdhGuiSearchOptions $data ''
         $control=$ui.SearchConcept

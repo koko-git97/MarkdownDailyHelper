@@ -274,12 +274,39 @@ def _validate_navigation(parser, markdown, toc, anchors, headings, expected_toc)
             raise AggregateError("Invalid table of contents backlink")
 
 
+def _compact_blank_lines(parser, body):
+    """Reduce only empty gaps outside parsed blocks; retain uncertain source."""
+    tokens = parser.parse(body)
+    protected = set()
+    for token in tokens:
+        if token.map:
+            protected.update(range(*token.map))
+    rows = body.split("\n")
+    kept = []
+    for index, row in enumerate(rows):
+        if row == "" and kept and kept[-1] == "" and index not in protected and index - 1 not in protected:
+            continue
+        kept.append(row)
+    candidate = "\n".join(kept)
+    def signature(items):
+        return [(t.type, t.tag, t.nesting, t.level, t.content, t.markup, t.info,
+                 t.hidden, t.attrs, signature(t.children or [])) for t in items]
+    return candidate if signature(parser.parse(candidate)) == signature(tokens) else body
+
+
 def render_topics(name: str, entries: list[Entry], directory: Path, warnings: list[str]) -> str:
     name = re.sub(r"(?:^|(?<=[ \t]))#+$", lambda match: "\\" + match[0], name.strip())
     parser = MarkdownIt("commonmark").enable("table")
     environments = {}
     topics = []
     groups = defaultdict(list)
+    # Use the existing TOC group rule for both navigation and body order.
+    for entry in sorted(entries, key=lambda entry: -entry.day.toordinal()):
+        groups[normalize(entry.type or UNCATEGORIZED)].append(entry)
+    ordered_groups = sorted(groups.values(), key=lambda rows: (-rows[0].day.toordinal(),
+                                                              normalize(rows[0].type or UNCATEGORIZED)))
+    entries = [entry for rows in ordered_groups for entry in rows]
+    groups.clear()
     for index, entry in enumerate(entries, 1):
         def warn(message):
             warnings.append(f"{entry.path}:{entry.topic.heading.span.line}: {message}")
@@ -302,8 +329,8 @@ def render_topics(name: str, entries: list[Entry], directory: Path, warnings: li
                 title = title[:start] + replacement + title[end:]
         title = re.sub(r"(?<=[ \t])#+$", lambda match: "\\" + match[0], title.rstrip())
         type_label = entry.type or UNCATEGORIZED
-        heading = f"## {entry.day}｜{_escape_label(type_label)}｜{title}"
-        body = topic_body(entry, directory, warnings, env)
+        heading = f"## [{_escape_label(type_label)}] {title}"
+        body = _compact_blank_lines(parser, topic_body(entry, directory, warnings, env))
         if index < len(entries) and (closing := _closing_fence(parser, body)):
             body += "\n" + closing
             warn("Unclosed code fence closed in generated Markdown")
@@ -325,23 +352,27 @@ def render_topics(name: str, entries: list[Entry], directory: Path, warnings: li
 
     period = "記録なし"
     if entries:
-        oldest, newest = entries[-1].day, entries[0].day
+        oldest, newest = min(entry.day for entry in entries), max(entry.day for entry in entries)
         period = str(newest) if oldest == newest else f"{oldest} ～ {newest}"
     chunks = [f"# {name}", f"- Topic数：{len(topics)}件\n- 記録期間：{period}", anchor(toc), "## 目次"]
     expected_toc = []
-    for key in sorted(groups, key=lambda key: (-groups[key][0][1].toordinal(), key)):
-        rows = groups[key]
+    for rows in groups.values():
         lines = [f"**{_escape_label(rows[0][2])}（{len(rows)}件）**"]
         for index, day, _, display in rows:
             target = anchors[index - 1]
-            lines.append(f"- [{day}｜{_escape_label(display)}](#{target})")
+            lines.append(f"- [{_escape_label(display)}](#{target}) ({day})")
             expected_toc.append(target)
         chunks.append("\n".join(lines))
     if not topics:
         chunks.append("該当なし")
+    previous_type = None
     for id_, (entry, heading, body) in zip(anchors, topics):
+        current_type = normalize(entry.type or UNCATEGORIZED)
+        if previous_type is not None and current_type != previous_type:
+            chunks.append("---")
+        previous_type = current_type
         chunks.extend((anchor(id_), heading,
-                       f"[元の日報]({relative_url(entry.path, directory)}) ｜ [↑ 目次へ](#{toc})"))
+                       f"{entry.day} ｜ [元の日報]({relative_url(entry.path, directory)}) ｜ [↑ 目次へ](#{toc})"))
         if body:
             chunks.append(body)
     markdown = "\n\n".join(chunks) + "\n"

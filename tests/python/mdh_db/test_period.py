@@ -53,6 +53,112 @@ class PeriodTests(unittest.TestCase):
                          (1, kind, process.returncode))
         return payload
 
+    def test_startup_matches_manual_outputs_and_preserves_other_periods(self):
+        for day in ("2026-12-20", "2026-12-31", "2027-01-01"):
+            self.write_daily(day, "# ✅ やったこと\n\n## Alpha\n\nbody\n")
+        source_before = {p: p.read_bytes() for p in self.daily.rglob("*.md")}
+        self.assertEqual(self.cli("monthly", "--period=2026-11")["exit_code"], 0)
+        for kind, options in (("run", []), ("weekly", []), ("weekly", ["--previous"]),
+                              ("monthly", []), ("monthly", ["--previous"])):
+            self.assertEqual(self.cli(kind, *options, *([] if kind == "run" else ["--today=2027-01-01"]))["exit_code"], 0)
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.aggregate.rglob("*.md")}
+        payload = self.cli("startup", "--today=2027-01-01")
+        self.assertEqual(payload["exit_code"], 0, payload)
+        self.assertEqual(len(payload["result"]["outputs"]), 5)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.aggregate.rglob("*.md")}, before)
+        self.assertEqual({p: p.read_bytes() for p in source_before}, source_before)
+        self.assertEqual({o["period"]["key"] for o in payload["result"]["outputs"] if "period" in o},
+                         {"2026-12-28", "2026-12-21", "2027-01", "2026-12"})
+
+    def test_startup_protects_handwritten_output_and_reports_partial_failure(self):
+        self.write_daily("2027-01-01", "# ✅ やったこと\n\n## Alpha\n\nbody\n")
+        target = self.aggregate / "Weekly/2026-12-28.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"handwritten")
+        payload = self.cli("startup", "--today=2027-01-01")
+        self.assertEqual(payload["exit_code"], 1, payload)
+        self.assertEqual(target.read_bytes(), b"handwritten")
+        self.assertTrue((self.aggregate / "Monthly/2027-01.md").is_file())
+        self.assertTrue(payload["diagnostics"])
+
+    def test_startup_reads_initial_config_once_and_keeps_presave_checks(self):
+        from unittest.mock import Mock
+        args = aggregate_cli._arguments(self.args("startup", "--today=2027-01-01"))
+        report, issues = {"warnings": []}, []
+        reads = Mock(wraps=aggregate_cli._config_snapshot)
+        with patch.object(aggregate_cli, "_config_snapshot", reads):
+            aggregate_cli._execute_startup(args, report, issues)
+        self.assertEqual(sum(call.args[1] is None for call in reads.call_args_list), 1)
+        self.assertGreater(reads.call_count, 5)
+
+    def test_startup_stops_when_config_changes(self):
+        args = aggregate_cli._arguments(self.args("startup", "--today=2027-01-01"))
+        report, issues = {"warnings": []}, []
+        with patch.object(aggregate_cli, "_execute", side_effect=lambda *a, **kw: self.config.write_text("{}") or 0):
+            with self.assertRaises(aggregate_cli.ConfigChanged):
+                aggregate_cli._execute_startup(args, report, issues)
+        self.assertFalse((self.aggregate / "Weekly").exists())
+
+    def test_compact_format_30_topics_shared_by_manual_and_startup(self):
+        from markdown_it import MarkdownIt
+        import re
+        parser = MarkdownIt("commonmark").enable("table")
+        types = ["Zulu", "alpha", None, "未分類", "Zulu"]
+        expected = []
+        for day in ("2026-12-21", "2026-12-22", "2026-12-23"):
+            parts = ["# ✅ やったこと"]
+            for index in range(10):
+                kind = types[index % len(types)]
+                title = "Alpha｜同名Topic" if index % 2 == 0 else f"Alpha｜記録{index}"
+                header = (f"[{kind}] " if kind else "") + title
+                parts.append(f"## {header}\n\n### 詳細\n\n\n本文 {day}-{index}  \n強制改行\n\n"
+                             "- 項目\n\n  リスト内段落\n\n"
+                             "| 列 | 値 |\n| --- | --- |\n| A | B |\n\n"
+                             "```text\ncode\n\n\nkeep\n```\n\n"
+                             "[内部](#detail)\n\n> 引用\n>\n> 段落")
+                expected.append((day, kind or "未分類", title, index))
+            self.write_daily(day, "\n\n".join(parts) + "\n")
+        originals = {p: p.read_bytes() for p in self.daily.rglob("*.md")}
+        for operation in ("run", "weekly", "monthly"):
+            options = [] if operation == "run" else ["--today=2026-12-23"]
+            self.assertEqual(self.cli(operation, *options)["exit_code"], 0)
+        outputs = list(self.aggregate.rglob("*.md"))
+        checked = 0
+        for path in outputs:
+            text = path.read_text(encoding="utf-8")
+            if path.name == "index.md":
+                continue
+            checked += 1
+            self.assertIn("Topic数：30件", text)
+            self.assertIn("記録期間：2026-12-21 ～ 2026-12-23", text)
+            tokens = parser.parse(text)
+            headers = [tokens[i + 1].content for i, t in enumerate(tokens)
+                       if t.type == "heading_open" and t.tag == "h2" and tokens[i+1].content.startswith("[")]
+            ordered = []
+            for kind in ("alpha", "Zulu", "未分類"):
+                ordered.extend(sorted((e for e in expected if e[1] == kind), key=lambda e: -int(e[0].replace("-", ""))))
+            self.assertEqual(headers, [f"[{kind}] {title}" for _, kind, title, _ in ordered])
+            toc_targets = re.findall(r"^- \[.*?\]\(#(mdh-topic-\d+)\) \(2026-12-\d+\)$", text, re.M)
+            self.assertEqual(toc_targets, [f"mdh-topic-{i}" for i in range(1,31)])
+            self.assertEqual(sum(t.type == "hr" for t in tokens), 2)
+            self.assertEqual(text.count("### 詳細"), 30)
+            self.assertEqual(text.count("code\n\n\nkeep"), 30)
+            self.assertEqual(text.count("- 項目\n\n  リスト内段落"), 30)
+            self.assertEqual(text.count("強制改行"), 30)
+            for i, (day, _, _, index) in enumerate(ordered, 1):
+                start = text.index(f'<a id="mdh-topic-{i}"')
+                stop = text.index(f'<a id="mdh-topic-{i+1}"') if i < 30 else len(text)
+                self.assertIn(f"本文 {day}-{index}  \n強制改行", text[start:stop])
+                self.assertIn(f"{day} ｜ [元の日報]", text[start:stop])
+                self.assertIn(f"{day}.md#detail)", text[start:stop])
+        self.assertEqual(checked, 4)  # Two Concepts and both period kinds.
+        self.assertEqual(self.cli("weekly", "--previous", "--today=2026-12-23")["exit_code"], 0)
+        self.assertEqual(self.cli("monthly", "--previous", "--today=2026-12-23")["exit_code"], 0)
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.aggregate.rglob("*.md")}
+        self.assertEqual(self.cli("startup", "--today=2026-12-23")["exit_code"], 0)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.aggregate.rglob("*.md")}, before)
+        self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+
     def test_calendar(self):
         self.assertEqual(resolve_period("monthly", None, False, self.today).key, "2027-01")
         self.assertEqual(resolve_period("monthly", None, True, self.today).key, "2026-12")
@@ -118,11 +224,10 @@ ordinary
         self.assertEqual(len(report.warnings), 1)
         body = render_period(report, self.aggregate / "Weekly")
         self.assertIn("# 2026-12-28〜2027-01-03 週次レポート", body)
-        self.assertIn("- review｜Alpha \\| topic", body)
-        self.assertIn("- review｜Alpha\n", body)
-        self.assertIn("活動Topicなし", body)
+        self.assertIn("## [review] **Alpha** | topic", body)
+        self.assertIn("## [Review] [Alpha][ref]", body)
         self.assertIn("/Daily%20%23/2027/2027-01/2027-01-02.md)", body)
-        self.assertNotIn("ref.md", body)
+        self.assertIn("[Alpha][ref]", body)
 
     def test_legacy_worklog_and_structural_sections(self):
         self.write_daily("2026-12-30", """# Prior
@@ -215,12 +320,12 @@ Manual plan
         source.write_text("# ✅ やったこと\n\n## Alpha updated\n", encoding="utf-8")
         config = self.config.read_bytes()
         for effect in ("change", "delete", "unreadable"):
-            def interrupted(report, directory):
+            def interrupted(report, directory, warnings=None):
                 if effect == "change":
                     self.config.write_bytes(config + b" ")
                 elif effect == "delete":
                     self.config.unlink()
-                return render_period(report, directory)
+                return render_period(report, directory, warnings)
             report = {}
             args = aggregate_cli._arguments(self.args("monthly", *options))
             original_snapshot = aggregate_cli._config_snapshot

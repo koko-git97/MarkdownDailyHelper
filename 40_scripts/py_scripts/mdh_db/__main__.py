@@ -36,6 +36,13 @@ def _arguments(argv):
     quicknotes = commands.add_parser("quicknotes", add_help=False)
     quicknotes.add_argument("--root", type=_absolute, required=True)
     quicknotes.add_argument("--query", required=True)
+    quicknotes.add_argument("--kind", action="append", choices=("image", "url"), default=[])
+    resolve = commands.add_parser("resolve-link", add_help=False)
+    resolve.add_argument("--root", type=_absolute, required=True)
+    for field in ("source", "hash", "target", "resource-kind"):
+        resolve.add_argument("--"+field, required=True)
+    resolve.add_argument("--start", type=int, required=True)
+    resolve.add_argument("--stop", type=int, required=True)
     for operation in ("status", "sync", "rebuild", "search", "search-options"):
         command = commands.add_parser(operation, add_help=False)
         command.add_argument("--store", type=_absolute, required=True)
@@ -49,6 +56,7 @@ def _arguments(argv):
             command.add_argument("--expected-config-hash", required=True)
         if operation == "search":
             command.add_argument("--query", required=True)
+            command.add_argument("--kind", action="append", choices=("image", "url"), default=[])
             command.add_argument("--from", dest="after", type=_date)
             command.add_argument("--to", dest="before", type=_date)
             command.add_argument("--include-stale", action="store_true")
@@ -64,6 +72,8 @@ def _arguments(argv):
         for label, value in (("Type", args.type_filter), ("Concept", args.concept)):
             if value is not None and (not value.strip() or "\0" in value):
                 raise ValueError(f"{label} must be nonblank and cannot contain NUL")
+        if args.kind and args.related:
+            raise ValueError("Kind cannot be combined with Related")
         if args.related and (not args.query.split() or "\0" in args.query):
             raise ValueError("Related requires a nonblank search query without NUL")
         if args.concept is not None or args.related:
@@ -106,11 +116,18 @@ def _diagnostic(code, message, **details):
 
 
 def _execute(args):
+    if args.operation == 'resolve-link':
+        from .search_links import resolve_link
+        try:
+            target = resolve_link(args.root, args.source, args.hash, args.start, args.stop, args.resource_kind, args.target)
+            return 0, {"target": target}, []
+        except (OSError, ValueError) as error:
+            return 4, None, [_diagnostic('LINK_REFUSED', error)]
     if args.operation == "quicknotes":
         from .quicknotes_search import search_quicknotes
 
         try:
-            return 0, search_quicknotes(args.root, args.query), []
+            return 0, search_quicknotes(args.root, args.query, resource_kinds=args.kind), []
         except OSError as error:
             return 4, None, [_diagnostic("QUICKNOTES_ROOT", error)]
         except ValueError as error:
@@ -165,13 +182,18 @@ def _execute(args):
                                                 after=args.after, before=args.before, root=args.daily_root,
                                                 type_filter=args.type_filter, concept=concept,
                                                 related_concepts=tuple(concepts) if args.related else None,
-                                                include_topic_locations=True)
+                                                include_topic_locations=True, resource_kinds=args.kind)
             result = asdict(response)
             if response.related is None:
                 result.pop("related")
+            if not args.kind:
+                result.pop("omitted_link_spans", None)
             extracted = not args.query.split() and any(value is not None for value in
                         (args.after, args.before, args.type_filter, concept))
             for hit, original in zip(result["hits"], response.hits):
+                if not args.kind:
+                    hit.pop("links", None)
+                    hit.pop("omitted_link_spans", None)
                 if not extracted:
                     hit.pop("start_line", None)
                 if not original.lines:
@@ -204,7 +226,7 @@ def _execute(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    operation = argv[0] if argv and argv[0] in {"status", "sync", "rebuild", "search", "search-options", "quicknotes", "environment"} else None
+    operation = argv[0] if argv and argv[0] in {"status", "sync", "rebuild", "search", "search-options", "quicknotes", "environment", "resolve-link"} else None
     try:
         args = _arguments(argv)
     except ValueError as error:

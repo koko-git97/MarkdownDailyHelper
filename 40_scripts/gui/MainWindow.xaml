@@ -204,7 +204,13 @@
                         </ComboBox>
                         <TextBox x:Name="SearchQuery" Style="{DynamicResource SearchTextInput}" AutomationProperties.Name="キーワード" />
                     </DockPanel>
-                    <Expander x:Name="SearchAdvanced" Header="詳細条件" Margin="0,8">
+                    <WrapPanel Margin="0,8,0,0">
+                        <TextBlock Text="絞り込み" VerticalAlignment="Center" Margin="0,0,12,4" />
+                        <CheckBox x:Name="SearchImage" Content="画像" Style="{DynamicResource SearchCheckBox}" Margin="0,0,12,4" />
+                        <CheckBox x:Name="SearchUrl" Content="URL" Style="{DynamicResource SearchCheckBox}" Margin="0,0,12,4" />
+                        <TextBlock x:Name="SearchKindNotice" Text="画像・URL検索では関連候補を適用しません。" Visibility="Collapsed" Foreground="#B0BEC5" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </WrapPanel>
+                    <Expander x:Name="SearchAdvanced" Header="詳細条件" IsExpanded="True" Margin="0,8">
                         <Border Background="#252526" BorderBrush="#515151" BorderThickness="1"
                                 CornerRadius="4" Padding="16" Margin="0,8,0,0" MaxWidth="720" HorizontalAlignment="Left"
                                 Width="{Binding ActualWidth, ElementName=SearchAdvanced}">

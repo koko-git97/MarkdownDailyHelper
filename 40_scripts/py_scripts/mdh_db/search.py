@@ -69,6 +69,8 @@ class SearchHit:
     start_line: int | None = None
     topic_start_line: int | None = None
     lines: tuple[IndexedLine, ...] = ()
+    links: tuple = ()
+    omitted_link_spans: int = 0
 
     @property
     def from_last_good_snapshot(self) -> bool:
@@ -86,6 +88,7 @@ class SearchResult:
     stale_in_scope: int
     incomplete: bool
     related: RelatedResult | None = None
+    omitted_link_spans: int = 0
 
 
 def _groups(daily: Daily):
@@ -352,12 +355,43 @@ def _with_topic_locations(db, hits):
     return tuple(locate(hit) for hit in hits)
 
 
+def _with_links(db, hits, selected):
+    from .search_links import extract_links
+    bodies = {}
+    for offset in range(0, len(hits), 200):
+        batch = hits[offset:offset+200]
+        values = ', '.join('(?, ?, ?)' for _ in batch)
+        rows = db.execute(f"""
+            WITH chosen(path, kind, group_start) AS (VALUES {values})
+            SELECT d.source_path, s.kind, s.group_start, s.start, s.line, s.column_no, s.body
+            FROM chosen c JOIN daily d ON d.source_path=c.path
+            JOIN search_document s ON s.daily_id=d.daily_id AND s.kind=c.kind AND s.group_start=c.group_start
+            ORDER BY d.source_path, s.group_start, s.start
+        """, tuple(v for hit in batch for v in (hit.path, hit.kind, hit.group_start)))
+        for path, kind, group, start, line, column, body in rows:
+            bodies.setdefault((path, kind, group), []).append((start, line, column, body))
+    result = []
+    omitted = 0
+    for hit in hits:
+        spans = bodies.get((hit.path, hit.kind, hit.group_start), [])
+        # A later disconnected slice may begin inside a code/HTML block. Never guess.
+        links = ()
+        if spans and spans[0][0] == hit.group_start:
+            start, line, column, body = spans[0]
+            links = extract_links(body, start=start, line=line, column=column, selected=selected)
+        skipped = max(0, len(spans)-1) if spans and spans[0][0] == hit.group_start else len(spans)
+        omitted += skipped
+        if links:
+            result.append(replace(hit, links=links, omitted_link_spans=skipped))
+    return tuple(result), omitted
+
+
 def search(path: Path, query: str, *, include_stale: bool = False,
            after: date | None = None, before: date | None = None,
            expected_root_identity: str | None = None, type_filter: str | None = None,
            concept: Concept | None = None,
            related_concepts: tuple[Concept, ...] | None = None,
-           include_topic_locations: bool = False) -> SearchResult:
+           include_topic_locations: bool = False, resource_kinds=()) -> SearchResult:
     """Search stored snapshots without reading source files or updating SQLite.
 
     Date bounds are inclusive. Blank queries extract groups only with a date or classification condition.
@@ -369,10 +403,15 @@ def search(path: Path, query: str, *, include_stale: bool = False,
     terms = query_terms(query)
     if related_concepts is not None and not terms:
         raise ValueError("Related requires a nonblank search query")
+    from .search_links import kinds
+    resource_kinds = kinds(resource_kinds)
+    if resource_kinds and related_concepts is not None:
+        raise ValueError("Kind cannot be combined with Related")
     classified = type_filter is not None or concept is not None
     accepted = ("CURRENT", "STALE") if include_stale else ("CURRENT",)
     lower = after.isoformat() if after is not None else None
     upper = before.isoformat() if before is not None else None
+    omitted_link_spans = 0
     with open_database(path) as db, transaction(db):
         check_integrity(db)
         metadata = db.execute(
@@ -393,7 +432,7 @@ def search(path: Path, query: str, *, include_stale: bool = False,
             undated, = db.execute(
                 "SELECT COUNT(*) FROM sync_file WHERE day IS NULL AND status = 'INVALID'"
             ).fetchone()
-        if not terms and (classified or lower is not None or upper is not None):
+        if not terms and (resource_kinds or classified or lower is not None or upper is not None):
             hits = _condition_groups(db, accepted, lower, upper)
         else:
             hits = _matched_groups(db, terms, accepted, lower, upper, include_lines=include_topic_locations)
@@ -409,13 +448,15 @@ def search(path: Path, query: str, *, include_stale: bool = False,
             except (ValueError, re.error) as error:
                 raise DatabaseIntegrityError(f"Related search failed: {error}") from error
 
+        if resource_kinds:
+            hits, omitted_link_spans = _with_links(db, hits, resource_kinds)
         if include_topic_locations:
             hits = _with_topic_locations(db, hits)
 
     excluded = {state: counts.get(state, 0) for state in EXCLUDED_STATES if state not in accepted}
     incomplete = bool(
-        undated or last_full_success is None or last_attempt != last_full_success
+        omitted_link_spans or undated or last_full_success is None or last_attempt != last_full_success
         or any(excluded.get(state, 0) for state in ("STALE", "INVALID", "MISSING"))
     )
     return SearchResult(hits, excluded, undated, last_full_success, last_attempt,
-                        counts.get("STALE", 0) if include_stale else 0, incomplete, related)
+                        counts.get("STALE", 0) if include_stale else 0, incomplete, related, omitted_link_spans)

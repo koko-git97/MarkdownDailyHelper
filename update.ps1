@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Windows NTFS が必要です。' }
 $source = $PSScriptRoot
 # Reviewed published paths: common files and version-specific additions.
-$supportedFrom = '3.0.0','4.0.0-alpha.1','4.0.0-alpha.2','4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5'
+$supportedFrom = '3.0.0','4.0.0-alpha.1','4.0.0-alpha.2','4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5','4.0.0'
 $managedCommon = @'
 30_docs/README.md
 30_docs/user/01_getting-started.md
@@ -70,18 +70,28 @@ $managedUpdater = @'
 update-manifest.json
 update.ps1
 '@ -split '\r?\n'
+$managedV410 = @'
+40_scripts/py_scripts/mdh_db/search_links.py
+'@ -split '\r?\n'
 $templates = '50_settings/config.template.json','50_settings/templates/DailyTemplate.md','50_settings/templates/TodoRoutine.md'
 $manifestName = 'update-manifest.json'
 # Distribution permission is independent of overwrite permission for the installed version.
-$allowed = $managedCommon + $managedGui + $managedShortcuts +
+$allowed = $managedCommon + $managedGui + $managedShortcuts + $managedV410 +
     'update.ps1' + '40_scripts/pwsh_scripts/mdh_setup_path.ps1' +
     'diagnose.ps1' + '40_scripts/pwsh_scripts/mdh_diagnostics.ps1'
 function Get-ManagedPaths([string]$Version) {
     Require ($Version -cin $supportedFrom) "未対応版 $Version"
     $files = $managedCommon
     if ($Version -cne '3.0.0') { $files += $managedGui }
-    if ($Version -cin '4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5') { $files += $managedShortcuts }
-    if ($Version -ceq '4.0.0-alpha.5') { $files += $managedUpdater }
+    if ($Version -cin '4.0.0-alpha.3','4.0.0-alpha.4','4.0.0-alpha.5','4.0.0') {
+        $files += $managedShortcuts
+    }
+    if ($Version -cin '4.0.0-alpha.5','4.0.0') {
+        $files += $managedUpdater
+    }
+    if ($Version -ceq '4.0.0') {
+        $files += 'diagnose.ps1','40_scripts/pwsh_scripts/mdh_diagnostics.ps1'
+    }
     return $files
 }
 function Require($condition, $reason) {
